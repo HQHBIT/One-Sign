@@ -129,6 +129,10 @@ jobs:
           ONEACCESS_ACCESS_TOKEN_TTL: ${{ secrets.ONEACCESS_ACCESS_TOKEN_TTL }}
           AUTH_LOCAL_LOGIN_ENABLED: ${{ secrets.AUTH_LOCAL_LOGIN_ENABLED }}
           CONFIDENTIAL_KEY: ${{ secrets.CONFIDENTIAL_KEY }}
+          # HRMS → SignFlow signing (routes/hrms-connect.js). Off unless the secret is set.
+          HRMS_CONNECT_SECRET: ${{ secrets.HRMS_CONNECT_SECRET }}
+          HRMS_RETURN_ORIGINS: ${{ secrets.HRMS_RETURN_ORIGINS }}
+          SIGNFLOW_PUBLIC_URL: ${{ secrets.SIGNFLOW_PUBLIC_URL }}
           ISSUE_HOOK_SECRET: ${{ secrets.ISSUE_HOOK_SECRET }}
           ISSUE_REPORT_EMAIL: ${{ secrets.ISSUE_REPORT_EMAIL }}
           # Amazon S3, with the one IAM key every box and the copy workflow share.
@@ -149,7 +153,7 @@ jobs:
           host: ${{ secrets.HQHB_EC2_HOST }}
           username: ubuntu
           key: ${{ secrets.HQHB_EC2_SSH_KEY }}
-          envs: SENDGRID_API_KEY,SENDGRID_FROM_EMAIL,SENDGRID_FROM_NAME,ONEACCESS_API_BASE_URL,ONEACCESS_FRONTEND_URL,ONEACCESS_APP_SLUG,ONEACCESS_REDIRECT_URL,ONEACCESS_APP_ID,ONEACCESS_CLIENT_ID,ONEACCESS_CLIENT_SECRET,ONEACCESS_PUBLIC_KEY_PATH,ONEACCESS_ACCESS_TOKEN_TTL,AUTH_LOCAL_LOGIN_ENABLED,CONFIDENTIAL_KEY,STORAGE_ENDPOINT,STORAGE_REGION,STORAGE_BUCKET,STORAGE_FORCE_PATH_STYLE,STORAGE_ACCESS_KEY,STORAGE_SECRET_KEY,DB_HOST,DB_PORT,DB_USER,DB_PASSWORD,DB_NAME,JWT_SECRET,ISSUE_HOOK_SECRET,ISSUE_REPORT_EMAIL
+          envs: SENDGRID_API_KEY,SENDGRID_FROM_EMAIL,SENDGRID_FROM_NAME,ONEACCESS_API_BASE_URL,ONEACCESS_FRONTEND_URL,ONEACCESS_APP_SLUG,ONEACCESS_REDIRECT_URL,ONEACCESS_APP_ID,ONEACCESS_CLIENT_ID,ONEACCESS_CLIENT_SECRET,ONEACCESS_PUBLIC_KEY_PATH,ONEACCESS_ACCESS_TOKEN_TTL,AUTH_LOCAL_LOGIN_ENABLED,CONFIDENTIAL_KEY,HRMS_CONNECT_SECRET,HRMS_RETURN_ORIGINS,SIGNFLOW_PUBLIC_URL,STORAGE_ENDPOINT,STORAGE_REGION,STORAGE_BUCKET,STORAGE_FORCE_PATH_STYLE,STORAGE_ACCESS_KEY,STORAGE_SECRET_KEY,DB_HOST,DB_PORT,DB_USER,DB_PASSWORD,DB_NAME,JWT_SECRET,ISSUE_HOOK_SECRET,ISSUE_REPORT_EMAIL
           script: |
             export NVM_DIR="$HOME/.nvm"
             [ -s "$NVM_DIR/nvm.sh" ] && . "$NVM_DIR/nvm.sh"
@@ -181,6 +185,21 @@ jobs:
               echo "Confidential documents: key synced (feature ENABLED)."
             else
               echo "No CONFIDENTIAL_KEY secret set — confidential documents stay disabled."
+            fi
+            # Sync the HRMS connection (HRMS sends approval files here to be signed).
+            # Fails CLOSED like the key above: with no HRMS_CONNECT_SECRET every
+            # /api/connect/hrms route answers 404. Values are never printed.
+            if [ -n "$HRMS_CONNECT_SECRET" ]; then
+              touch .env
+              grep -v -E '^(HRMS_CONNECT_SECRET|HRMS_RETURN_ORIGINS|SIGNFLOW_PUBLIC_URL)=' .env > .env.tmp || true
+              echo "HRMS_CONNECT_SECRET=$HRMS_CONNECT_SECRET" >> .env.tmp
+              echo "HRMS_RETURN_ORIGINS=$HRMS_RETURN_ORIGINS" >> .env.tmp
+              echo "SIGNFLOW_PUBLIC_URL=$SIGNFLOW_PUBLIC_URL" >> .env.tmp
+              mv .env.tmp .env
+              echo "HRMS connection: ENABLED"
+              [ -z "$HRMS_RETURN_ORIGINS" ] && echo "WARNING: HRMS_RETURN_ORIGINS is empty — every document HRMS sends will be refused (bad_return_url)."
+            else
+              echo "No HRMS_CONNECT_SECRET — HRMS connection stays off"
             fi
             # Sync object-storage config. Fails CLOSED in the same spirit as the
             # key above: with no STORAGE_BUCKET the application keeps using the
@@ -290,7 +309,8 @@ jobs:
             # to "". That is what took UAT down on 2026-08-29: DB_USER arrived empty
             # and the app tried to connect as ''@'localhost'.
             unset SENDGRID_API_KEY ISSUE_HOOK_SECRET ISSUE_REPORT_EMAIL SENDGRID_FROM_EMAIL SENDGRID_FROM_NAME \
-                  CONFIDENTIAL_KEY STORAGE_ENDPOINT STORAGE_REGION STORAGE_BUCKET \
+                  CONFIDENTIAL_KEY HRMS_CONNECT_SECRET HRMS_RETURN_ORIGINS SIGNFLOW_PUBLIC_URL \
+                  STORAGE_ENDPOINT STORAGE_REGION STORAGE_BUCKET \
                   STORAGE_FORCE_PATH_STYLE STORAGE_ACCESS_KEY STORAGE_SECRET_KEY \
                   DB_HOST DB_PORT DB_USER DB_PASSWORD DB_NAME JWT_SECRET \
                   ONEACCESS_API_BASE_URL ONEACCESS_FRONTEND_URL ONEACCESS_APP_SLUG \
