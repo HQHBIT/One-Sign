@@ -1,0 +1,52 @@
+// ============================================================
+//   Back to HRMS after signing.
+//   ------------------------------------------------------------
+//   HRMS opens SignFlow at ?request=<id>&from=hrms. The id is remembered here
+//   (it must survive a sign-in round trip, like the deep link itself), and once
+//   the signer approves or rejects THAT request the browser goes back to the
+//   page HRMS named. The return address comes from SignFlow's own server, which
+//   only ever holds addresses on HRMS's allowed list — never from the URL.
+//   Without from=hrms nothing here does anything.
+// ============================================================
+import { api } from "../api.js";
+
+const KEY = "sf_hrms_return";
+
+// Called once at boot with the page's query string.
+export function rememberHrmsReturn(params) {
+  try {
+    const id = params.get("request");
+    if (id && params.get("from") === "hrms") localStorage.setItem(KEY, id);
+  } catch { /* storage blocked: the signer simply stays in SignFlow */ }
+}
+
+// Is this request being signed on HRMS's behalf right now — opened from an
+// HRMS link (then the signer goes back afterwards) or from the HRMS tab (they
+// stay)? Only decides what the screen SAYS; the server decides everything else.
+const OPENED_KEY = "sf_hrms_opened";
+export function isHrmsReturnDue(requestId) {
+  try { return !!requestId && localStorage.getItem(KEY) === requestId; } catch { return false; }
+}
+export function markOpenedFromHrmsTab(requestId) {
+  try { sessionStorage.setItem(OPENED_KEY, requestId); } catch { /* banner just won't show */ }
+}
+export function isHrmsContext(requestId) {
+  if (isHrmsReturnDue(requestId)) return true;
+  try { return !!requestId && sessionStorage.getItem(OPENED_KEY) === requestId; } catch { return false; }
+}
+
+// After an approve / reject of `requestId`. Resolves true when leaving.
+export async function returnToHrmsIfDue(requestId) {
+  let due = null;
+  try { due = localStorage.getItem(KEY); } catch { return false; }
+  if (!due || due !== requestId) return false;
+  try { localStorage.removeItem(KEY); } catch { /* already gone */ }
+  try {
+    const { returnUrl } = await api.hrmsReturn(requestId);
+    if (!returnUrl) return false;
+    window.location.assign(returnUrl);
+    return true;
+  } catch {
+    return false; // not an HRMS document of this person's — stay here
+  }
+}

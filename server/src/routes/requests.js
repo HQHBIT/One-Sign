@@ -1709,36 +1709,41 @@ router.post("/:id/cancel", authRequired, requireRole("requestor", "executive_ass
     // A request returned for changes is the requestor's to withdraw too.
     if (!["pending", "changes_requested"].includes(row.status)) return res.status(400).json({ error: "Only a pending request can be withdrawn" });
 
-    await execute("UPDATE requests SET status = 'withdrawn', withdrawn_at = ? WHERE id = ?", [Date.now(), row.id]);
-    // Close any open steps/signers so nothing lingers as actionable.
-    await execute("UPDATE request_steps SET status = 'rejected' WHERE request_id = ? AND status IN ('pending','active')", [row.id]);
-    await execute(
-      "UPDATE request_step_signers SET status = 'rejected' WHERE status = 'pending' AND step_id IN (SELECT id FROM request_steps WHERE request_id = ?)",
-      [row.id]
-    );
-
-    // Nobody is "notified" of a withdrawal, so notifyUser doesn't run here —
-    // but every screen showing this request must still drop it live: assigned
-    // signers, any claiming approver, the target team's authority holders.
-    try {
-      const parties = new Set();
-      if (row.approver_id) parties.add(row.approver_id);
-      for (const s of await query(
-        "SELECT sg.user_id FROM request_step_signers sg JOIN request_steps st ON st.id = sg.step_id WHERE st.request_id = ?",
-        [row.id])) parties.add(s.user_id);
-      if (row.target_team_id) {
-        for (const a of await query("SELECT user_id FROM signing_authority WHERE team_id = ?", [row.target_team_id])) {
-          parties.add(a.user_id);
-        }
-      }
-      parties.forEach(pingUser);
-      pingAdmins();
-    } catch { /* live updates must never block the action */ }
-
+    await withdrawRequest(row);
     const updated = await queryOne("SELECT * FROM requests WHERE id = ?", [row.id]);
     res.json({ request: await hydrateRequest(updated) });
   } catch (e) { next(e); }
 });
+
+// The withdrawal itself, with no HTTP in it: the requestor's cancel above is one
+// caller, HRMS withdrawing a document it sent (routes/hrms-connect.js) another.
+export async function withdrawRequest(row) {
+  await execute("UPDATE requests SET status = 'withdrawn', withdrawn_at = ? WHERE id = ?", [Date.now(), row.id]);
+  // Close any open steps/signers so nothing lingers as actionable.
+  await execute("UPDATE request_steps SET status = 'rejected' WHERE request_id = ? AND status IN ('pending','active')", [row.id]);
+  await execute(
+    "UPDATE request_step_signers SET status = 'rejected' WHERE status = 'pending' AND step_id IN (SELECT id FROM request_steps WHERE request_id = ?)",
+    [row.id]
+  );
+
+  // Nobody is "notified" of a withdrawal, so notifyUser doesn't run here —
+  // but every screen showing this request must still drop it live: assigned
+  // signers, any claiming approver, the target team's authority holders.
+  try {
+    const parties = new Set();
+    if (row.approver_id) parties.add(row.approver_id);
+    for (const s of await query(
+      "SELECT sg.user_id FROM request_step_signers sg JOIN request_steps st ON st.id = sg.step_id WHERE st.request_id = ?",
+      [row.id])) parties.add(s.user_id);
+    if (row.target_team_id) {
+      for (const a of await query("SELECT user_id FROM signing_authority WHERE team_id = ?", [row.target_team_id])) {
+        parties.add(a.user_id);
+      }
+    }
+    parties.forEach(pingUser);
+    pingAdmins();
+  } catch { /* live updates must never block the action */ }
+}
 
 // ============================================================
 //   reminder
