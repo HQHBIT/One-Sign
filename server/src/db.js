@@ -633,6 +633,30 @@ async function runSchema() {
     CONSTRAINT fk_ea_movements_doc FOREIGN KEY (document_id) REFERENCES ea_documents(id) ON DELETE CASCADE
   ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci`);
 
+  // Created HERE, before any ALTER below touches it (2026-11-30). It used to be
+  // created further down, after its ALTERs: harmless on a box that already had
+  // the table, fatal on a fresh database (UAT, wiped in September) — tryExec does
+  // not ignore ER_NO_SUCH_TABLE, so the server refused to start.
+  // A CC stage tells someone to LOOK at a document. They are not a signer, so
+  // there is no request to hang this on: notified_at is when they were told,
+  // viewed_at when they actually opened it — which is the only thing that makes
+  // "for information" reportable rather than hopeful. One row per PERSON per
+  // stage, so a document copied to five people is five separate answers to
+  // "did they read it".
+  await tryExec(`CREATE TABLE IF NOT EXISTS ea_cc_notices (
+    id           VARCHAR(64)  NOT NULL PRIMARY KEY,
+    document_id  VARCHAR(64)  NOT NULL,
+    stage_id     VARCHAR(64)  NOT NULL,
+    user_id      VARCHAR(64)  NOT NULL,
+    notified_at  BIGINT       NOT NULL,
+    viewed_at    BIGINT       DEFAULT NULL,
+    UNIQUE KEY uq_ea_cc (document_id, stage_id, user_id),
+    INDEX idx_ea_cc_user (user_id, notified_at),
+    CONSTRAINT fk_ea_cc_doc   FOREIGN KEY (document_id) REFERENCES ea_documents(id) ON DELETE CASCADE,
+    CONSTRAINT fk_ea_cc_stage FOREIGN KEY (stage_id)    REFERENCES ea_stages(id)    ON DELETE CASCADE,
+    CONSTRAINT fk_ea_cc_user  FOREIGN KEY (user_id)     REFERENCES users(id)        ON DELETE CASCADE
+  ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci`);
+
   // What a stage ASKS OF someone, rather than only whether it wants a signature.
   //   plain      — a holding step; nobody is asked for anything
   //   signature  — raises a request to signer_id, and the card cannot leave until signed
@@ -725,26 +749,6 @@ async function runSchema() {
   // CC stages made while a stage could only name one person keep that person.
   await tryExec(`INSERT IGNORE INTO ea_stage_cc (stage_id, user_id)
     SELECT id, signer_id FROM ea_stages WHERE stage_kind = 'cc' AND signer_id IS NOT NULL`);
-
-  // A CC stage tells someone to LOOK at a document. They are not a signer, so
-  // there is no request to hang this on: notified_at is when they were told,
-  // viewed_at when they actually opened it — which is the only thing that makes
-  // "for information" reportable rather than hopeful. One row per PERSON per
-  // stage, so a document copied to five people is five separate answers to
-  // "did they read it".
-  await tryExec(`CREATE TABLE IF NOT EXISTS ea_cc_notices (
-    id           VARCHAR(64)  NOT NULL PRIMARY KEY,
-    document_id  VARCHAR(64)  NOT NULL,
-    stage_id     VARCHAR(64)  NOT NULL,
-    user_id      VARCHAR(64)  NOT NULL,
-    notified_at  BIGINT       NOT NULL,
-    viewed_at    BIGINT       DEFAULT NULL,
-    UNIQUE KEY uq_ea_cc (document_id, stage_id, user_id),
-    INDEX idx_ea_cc_user (user_id, notified_at),
-    CONSTRAINT fk_ea_cc_doc   FOREIGN KEY (document_id) REFERENCES ea_documents(id) ON DELETE CASCADE,
-    CONSTRAINT fk_ea_cc_stage FOREIGN KEY (stage_id)    REFERENCES ea_stages(id)    ON DELETE CASCADE,
-    CONSTRAINT fk_ea_cc_user  FOREIGN KEY (user_id)     REFERENCES users(id)        ON DELETE CASCADE
-  ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci`);
 
   // "Tell Executive Management when a document reaches this stage" (owner,
   // 2026-11-24). Any stage kind may carry it — the assistant typically sets it
@@ -920,10 +924,6 @@ async function runSchema() {
     created_at BIGINT       NOT NULL
   ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci`);
 
-  // The check code as issued, stored so verification never has to recompute it
-  // and so a secret rotation cannot silently invalidate every stamped document.
-  await tryExec("ALTER TABLE sign_register ADD COLUMN check_code VARCHAR(8) DEFAULT NULL");
-
   await tryExec(`CREATE TABLE IF NOT EXISTS sign_register (
     sign_no               VARCHAR(24)  NOT NULL PRIMARY KEY,
     year                  INT          NOT NULL,
@@ -946,6 +946,10 @@ async function runSchema() {
     INDEX idx_sign_register_signer (signer_id, signed_at),
     INDEX idx_sign_register_signed (signed_at)
   ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci`);
+  // The check code as issued, stored so verification never has to recompute it
+  // and so a secret rotation cannot silently invalidate every stamped document.
+  // AFTER the CREATE (2026-11-30): before it, a fresh database refused to start.
+  await tryExec("ALTER TABLE sign_register ADD COLUMN check_code VARCHAR(8) DEFAULT NULL");
   // What was signed, kept on the row itself: a register entry must still say
   // which document it was after that document is deleted.
   await tryExec("ALTER TABLE sign_register ADD COLUMN document_name VARCHAR(255) DEFAULT NULL");
