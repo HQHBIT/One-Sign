@@ -34,6 +34,7 @@ import shzRoutes from "./routes/shz.js";
 import attachmentsRoutes from "./routes/attachments.js";
 import verifyRoutes from "./routes/verify.js";
 import recommendationsRoutes from "./routes/recommendations.js";
+import hrmsConnectRoutes from "./routes/hrms-connect.js";
 // import expensesRoutes from "./routes/expenses.js"; // DISABLED: expense feature commented out
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
@@ -125,6 +126,8 @@ async function main() {
   // executives and approvers, not the assistant ea-flow is locked to.
   app.use("/api/ea-cc", eaCcRoutes);
   app.use("/api/shz", shzRoutes);               // "Send for Shz Saab Approval" — WAQF only
+  // HRMS sends approval files to be signed. 404 unless HRMS_CONNECT_SECRET is set.
+  app.use("/api/connect/hrms", hrmsConnectRoutes);
   app.use("/api", adminRoutes);
 
   // Serve built client assets in production

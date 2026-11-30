@@ -68,6 +68,9 @@ import { RecommendationHistory } from "./components/RecommendationHistory.jsx";
 import { setDeploymentOrg, isHqhbBox } from "./lib/deployment.js";
 import { FileDrop, asInputEvent, guardWindowFileDrops } from "./components/FileDrop.jsx";
 import { WhatsNewOnSignIn, WhatsNewLibrary } from "./components/WhatsNew.jsx";
+import { useHrmsDocuments, hrmsTiles, HrmsDocumentsList } from "./components/HrmsDocuments.jsx";
+import { rememberHrmsReturn, returnToHrmsIfDue, isHrmsContext, isHrmsReturnDue } from "./lib/hrmsReturn.js";
+import { HrmsSigningBanner } from "./components/HrmsSigningBanner.jsx";
 
 // A file dropped outside an upload area must not replace the app with the PDF.
 guardWindowFileDrops();
@@ -180,6 +183,7 @@ export default function App() {
         const params = new URLSearchParams(window.location.search);
         const deepReq = params.get("request");
         if (deepReq) localStorage.setItem("sf_deeplink", deepReq);
+        rememberHrmsReturn(params); // ?from=hrms: go back to HRMS once signed
         const ssoToken = params.get("token");
         if (ssoToken) {
           try {
@@ -191,6 +195,7 @@ export default function App() {
         }
         if (deepReq || ssoToken) {
           params.delete("request");
+          params.delete("from");
           params.delete("token");
           const clean = window.location.pathname + (params.toString() ? "?" + params.toString() : "");
           window.history.replaceState({}, "", clean);
@@ -369,6 +374,7 @@ export default function App() {
   const approveRequest = async (id, instant, signatureId = null, addDate = false) => {
     try {
       await api.approveRequest(id, instant, signatureId, addDate);
+      if (await returnToHrmsIfDue(id)) return;
       notify(instant ? "Approved!" : "Approved! You have 1 hour to change your mind.", "success");
       await refresh(user);
     }
@@ -419,6 +425,9 @@ export default function App() {
     if (r) setDeepLinkReq(r);
     else notify("That document isn't available on your account.", "info");
   };
+  // Open one request by id from anywhere (the HRMS tab), in the same drawer a
+  // notification or deep link uses.
+  const openRequestById = (id) => openNotification({ read: true, requestId: id });
   const markAllNotifsRead = () => {
     api.markNotificationsRead().catch(() => {});
     setNotifs(prev => ({ unread: 0, notifications: prev.notifications.map(x => ({ ...x, read: true })) }));
@@ -434,13 +443,15 @@ export default function App() {
   };
 
   const rejectRequest = async (id, reason, voice) => {
-    try { await api.rejectRequest(id, reason, voice); notify("Request rejected", "success"); await refresh(user); }
+    try { await api.rejectRequest(id, reason, voice); if (await returnToHrmsIfDue(id)) return; notify("Request rejected", "success"); await refresh(user); }
     catch (e) { notify(e.message, "error"); }
   };
   // HQHB: send the request back to the requestor with what to change. Resolves
   // true on success so the drawer closes only then.
   const recommendChanges = async (id, text) => {
-    try { await api.recommendChanges(id, text); notify("Sent back to the requestor for changes", "success"); await refresh(user); return true; }
+    // HRMS reads a recommendation as a rejection (it cannot revise), so an HRMS
+    // signer goes back to HRMS here too.
+    try { await api.recommendChanges(id, text); if (await returnToHrmsIfDue(id)) return true; notify("Sent back to the requestor for changes", "success"); await refresh(user); return true; }
     catch (e) { notify(e.message, "error"); return false; }
   };
   const undoApproval = async id => {
@@ -508,7 +519,7 @@ export default function App() {
         <Shell
           user={user} orgId={orgId}
           users={users} teams={teams} requests={requests} emails={emails}
-          notifs={notifs} onOpenNotification={openNotification}
+          notifs={notifs} onOpenNotification={openNotification} openRequest={openRequestById}
           onMarkAllNotifsRead={markAllNotifsRead} onToggleEmailNotifs={toggleEmailNotifications}
           logout={logout}
           setSignature={setMySignature}
@@ -1140,6 +1151,7 @@ function RequestorView(props) {
   // plus — when an admin has appointed me an approver for a team — that team's
   // pending requests (authority, not role, confers the right to sign).
   const awaitingMySig = requests.filter(r => isMyTurn(r, user.id, user.signingAuthorityTeams));
+  const hrmsDocs = useHrmsDocuments(user.id, requests);
 
   // Confidential is chosen via the checkbox inside the form (Section 00) —
   // the up-front popup was removed at the owner's request (2026-08-12).
@@ -1157,6 +1169,7 @@ function RequestorView(props) {
   if (tab === "signed") return <ApprovedList {...props} back={() => setTab("home")} items={mySigned} title="My signed documents" />;
   if (tab === "rejected") return <RejectedList {...props} back={() => setTab("home")} items={my.filter(r => r.status === "rejected")} />;
   if (tab === "returned") return <PendingList {...props} back={() => setTab("home")} items={returned} title="Returned for changes" />;
+  if (tab === "hrms") return <HrmsDocumentsList items={hrmsDocs} onOpen={props.openRequest} back={() => setTab("home")} />;
 
   const inWindow = my.filter(r => r.status === "approved_pending").length;
   const rejectedCount = my.filter(r => r.status === "rejected").length;
@@ -1165,6 +1178,7 @@ function RequestorView(props) {
     { key: "workflows", icon: GitBranch, title: "My Workflows", desc: "Save your signing routes once — reuse with any document.", color: "var(--c-gold)" },
     { key: "selfsign", icon: PenTool, title: "Sign your documents", desc: "Upload a PDF or Excel file, add your signature, download it — no approvals.", color: "var(--c-gold)" },
     { key: "awaiting-sig", icon: Stamp, title: "Awaiting your signature", desc: "Requests sent directly to you to sign.", badge: awaitingMySig.length },
+    ...hrmsTiles(hrmsDocs),
     ...(isHqhbBox() || returned.length ? [{ key: "returned", icon: RotateCcw, title: "Returned for changes", desc: "An approver asked for changes — revise and resubmit.", badge: returned.length, color: returned.length ? "#b45309" : undefined }] : []),
     { key: "pending", icon: Clock, title: "Pending requests", desc: "Track what's awaiting signature. Send reminders every 24 hours.", badge: pending.length + inWindow },
     { key: "approved", icon: CheckCircle, title: "My approved requests", desc: "Documents you raised that are signed and finalised.", badge: myApproved.length },
@@ -1973,6 +1987,7 @@ function ApproverView(props) {
   const pendingApproved = mine.filter(r => r.status === "approved_pending" && (r.approverId === user.id || iSigned(r)));
   const approved = mine.filter(r => r.status === "approved" && (r.approverId === user.id || iSigned(r)));
   const rejected = mine.filter(r => r.status === "rejected" && (r.approverId === user.id || iSigned(r)));
+  const hrmsDocs = useHrmsDocuments(user.id, requests);
 
   if (tab === "new") return <NewRequest {...props} defaultType={newType} presetWorkflow={presetTpl}
     onDone={() => { setNewType(null); setPresetTpl(null); setTab("home"); }} />;
@@ -1986,6 +2001,7 @@ function ApproverView(props) {
   if (tab === "authority") return <ApproverAuthority {...props} back={() => setTab("home")} />;
   if (tab === "shz-hod") return <HodDashboard user={user} users={users} teams={teams} notify={notify} back={() => setTab("home")} />;
   if (tab === "for-info") return <ForInformationList items={forInfo} notify={notify} onChanged={loadForInfo} back={() => setTab("home")} />;
+  if (tab === "hrms") return <HrmsDocumentsList items={hrmsDocs} onOpen={props.openRequest} back={() => setTab("home")} />;
 
   const tiles = [
     ...(user.isHod
@@ -1997,6 +2013,7 @@ function ApproverView(props) {
     // signer's home would be noise on the deployments that never use CC stages.
     ...(forInfo.length ? [{ key: "for-info", icon: Eye, title: "For your information", desc: "Documents shared with you to read. No signature needed.", badge: unopenedForInfo, color: "var(--c-gold)" }] : []),
     { key: "pending", icon: Stamp, title: "Pending approvals", desc: "Review and sign documents requiring your authority.", badge: pending.length + pendingApproved.length, color: "var(--c-gold)" },
+    ...hrmsTiles(hrmsDocs),
     { key: "new", icon: FilePlus, title: "Make a new request", desc: "Upload a document, pick the type, place the signature boxes.", color: "var(--c-gold)" },
     { key: "workflows", icon: GitBranch, title: "My Workflows", desc: "Save your signing routes once — reuse with any document.", color: "var(--c-gold)" },
     { key: "selfsign", icon: PenTool, title: "Sign your documents", desc: "Upload a PDF or Excel file, add your signature, download it — no approvals.", color: "var(--c-gold)" },
@@ -2634,6 +2651,14 @@ function ApproveDrawer({ req, user, users, teams, approveRequest, rejectRequest,
   const markers = (previewing && sigUrl)
     ? baseMarkers.map(m => (!m.isDate && (isWorkflow ? m.highlight : true)) ? { ...m, signedDataUrl: sigUrl } : m)
     : baseMarkers;
+  // HRMS documents: the boxes are already where HRMS's signature lines are, so
+  // say so up front and take the signer straight to the first one.
+  const hrms = isHrmsContext(req.id);
+  const myBoxCount = markers.filter(m => m.highlight && !m.isDate).length;
+  const autoJumped = useRef(false);
+  // The sender's name: the HRMS account is not in the people list (it cannot
+  // sign in), so the request's own requestorName comes first.
+  const fromName = req.requestorName || users.find(u => u.id === req.requestorId)?.name;
 
   const jumpToSig = () => {
     // If the page containing the signature is already rendered, scroll to the
@@ -2665,6 +2690,14 @@ function ApproveDrawer({ req, user, users, teams, approveRequest, rejectRequest,
     bodyRef.current?.scrollTo({ top: bodyRef.current.scrollHeight, behavior: "smooth" });
   };
 
+  // Once the document has loaded, an HRMS signer lands on their first box.
+  useEffect(() => {
+    if (!hrms || !file || !canApprove || autoJumped.current || myBoxCount === 0) return;
+    autoJumped.current = true;
+    const t = setTimeout(jumpToSig, 700);
+    return () => clearTimeout(t);
+  }, [hrms, file, canApprove, myBoxCount]);
+
   return (
     <div className="fixed inset-0 z-40 flex items-stretch justify-end" style={{ backgroundColor: "rgba(15,26,46,.5)" }} onClick={onClose}>
       <div className="w-full max-w-4xl flex flex-col anim-in" style={{ backgroundColor: "var(--c-cream)" }} onClick={e => e.stopPropagation()}>
@@ -2679,7 +2712,7 @@ function ApproveDrawer({ req, user, users, teams, approveRequest, rejectRequest,
             <div className="font-display text-base sm:text-xl truncate">{req.fileName}</div>
             <div className="text-[10px] sm:text-xs opacity-60 mt-0.5 truncate">
               {actingFor && <span className="font-medium">On behalf of {actingFor.name} · </span>}
-              {teams.find(t => t.id === req.targetTeamId)?.name} · from {users.find(u => u.id === req.requestorId)?.name || "—"} · {fmt(req.createdAt)}
+              {teams.find(t => t.id === req.targetTeamId)?.name} · from {fromName || "—"} · {fmt(req.createdAt)}
             </div>
           </div>
           <div className="flex items-center gap-1 sm:gap-2 shrink-0">
@@ -2703,6 +2736,9 @@ function ApproveDrawer({ req, user, users, teams, approveRequest, rejectRequest,
 
         {/* ── Single scrollable body ── */}
         <div ref={bodyRef} className="flex-1 overflow-y-auto p-4 sm:p-6">
+          {hrms && canApprove && !locked && (
+            <HrmsSigningBanner boxes={myBoxCount} returning={isHrmsReturnDue(req.id)} onJump={jumpToSig} />
+          )}
           {isWorkflow && <WorkflowSummary req={req} teams={teams} />}
           <RecommendationHistory recs={req.recommendations} requestorName={req.requestorName || users.find(u => u.id === req.requestorId)?.name} />
           {/* The requestor's note explains WHY they are asking, so it belongs
@@ -2711,7 +2747,7 @@ function ApproveDrawer({ req, user, users, teams, approveRequest, rejectRequest,
               to find out what they were looking for. */}
           {req.note && (
             <div className="card p-4 text-sm mb-4">
-              <div className="text-xs tracking-wider uppercase opacity-50 mb-2">Note from {users.find(u => u.id === req.requestorId)?.name || "the requestor"}</div>
+              <div className="text-xs tracking-wider uppercase opacity-50 mb-2">Note from {fromName || "the requestor"}</div>
               <div style={{ whiteSpace: "pre-wrap" }}>{req.note}</div>
             </div>
           )}
