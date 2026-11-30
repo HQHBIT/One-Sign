@@ -63,6 +63,8 @@ check("signer approve -> 200", appr.status === 200);
 
 const signedPath = path.resolve("server/uploads/signed", reqId + ".signed.pdf");
 const signed = (reqId && fs.existsSync(signedPath)) ? fs.readFileSync(signedPath) : null;
+// One page in, one page out: the Signature Audit Report that briefly made this
+// two pages was removed again (owner, 2026-11-02).
 check("signed doc exists + valid PDF", !!signed && (await PDFDocument.load(signed)).getPageCount() === 1);
 check("signed doc is stamped (bigger than plain input)", !!signed && signed.length > pdfBytes.length + 100);
 

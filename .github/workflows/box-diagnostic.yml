@@ -73,13 +73,6 @@ jobs:
             echo
             echo "=============== 4. nginx: which domain, which upstream ==============="
             sudo nginx -T 2>/dev/null | grep -E '^\s*(server_name|proxy_pass|listen|root)' | sed 's/^[[:space:]]*//' | sort -u | head -30 || echo "cannot dump nginx config"
-            # The upload ceiling a browser actually meets. nginx rejects an
-            # oversized body itself, before the app's own limit is ever consulted,
-            # and its default when the directive is absent is 1 MB — smaller than
-            # anything the application allows.
-            echo "--- client_max_body_size (absent means nginx's 1 MB default) ---"
-            sudo nginx -T 2>/dev/null | grep -E '^\s*client_max_body_size' | sed 's/^[[:space:]]*//' | sort | uniq -c \
-              || echo "  not set anywhere — the effective limit is nginx's 1 MB default"
 
             echo
             echo "=============== 5. .env keys present (values redacted) ==============="
@@ -350,70 +343,67 @@ jobs:
               fi
             fi
 
-            echo
-            echo "=============== 12. what work exists on this box ==============="
-            # Counts only — no names, no addresses, no document titles. Enough to
-            # tell three different failures apart when a console looks empty:
-            # the box genuinely holds no such work, the work is there but belongs
-            # to nobody the viewer is involved with, or the work never arrived on
-            # this box at all because it still lives on another one.
-            cd /home/ubuntu/OneSign/server || exit 0
-            node -e '
-              const mysql = require("mysql2/promise");
-              require("dotenv").config();
-              (async () => {
-                const cfg = {
-                  host: process.env.DB_HOST || "localhost",
-                  port: parseInt(process.env.DB_PORT || "3306", 10),
-                  user: process.env.DB_USER || "root",
-                  password: process.env.DB_PASSWORD || "",
-                  database: process.env.DB_NAME || "signflow"
-                };
-                if (process.env.DB_SOCKET_PATH) cfg.socketPath = process.env.DB_SOCKET_PATH;
-                const c = await mysql.createConnection(cfg);
-                const one = async (sql) => (await c.execute(sql))[0];
-                console.log("requests by org and status: " + JSON.stringify(
-                  await one("SELECT org_id, status, COUNT(*) AS n FROM requests GROUP BY org_id, status ORDER BY org_id, status")));
-                console.log("teams by org: " + JSON.stringify(
-                  await one("SELECT org_id, COUNT(*) AS n FROM teams GROUP BY org_id")));
-                const scalar = async (sql) => (await one(sql))[0].n;
-                console.log("workflow steps: " + await scalar("SELECT COUNT(*) AS n FROM request_steps"));
-                console.log("step signers: " + await scalar("SELECT COUNT(*) AS n FROM request_step_signers"));
-                console.log("signing authority rows: " + await scalar("SELECT COUNT(*) AS n FROM signing_authority"));
-                console.log("oldest request: " + JSON.stringify(
-                  await one("SELECT MIN(created_at) AS oldest, MAX(created_at) AS newest FROM requests")));
-                // Does the work reference people and teams that exist HERE? A
-                // console shows a request only to someone it can connect the
-                // viewer to — requestor, named approver, assigned signer, or
-                // authority over its team. Work copied onto a box without those
-                // rows is present in the table and reachable by nobody.
-                console.log("requests whose requestor is not on this box: " + await scalar(
-                  "SELECT COUNT(*) AS n FROM requests r WHERE NOT EXISTS (SELECT 1 FROM users u WHERE u.id = r.requestor_id)"));
-                console.log("requests whose approver is not on this box: " + await scalar(
-                  "SELECT COUNT(*) AS n FROM requests r WHERE r.approver_id IS NOT NULL AND NOT EXISTS (SELECT 1 FROM users u WHERE u.id = r.approver_id)"));
-                console.log("requests whose target team is missing: " + await scalar(
-                  "SELECT COUNT(*) AS n FROM requests r WHERE r.target_team_id IS NOT NULL AND NOT EXISTS (SELECT 1 FROM teams t WHERE t.id = r.target_team_id)"));
-                console.log("step signers not on this box: " + await scalar(
-                  "SELECT COUNT(*) AS n FROM request_step_signers s WHERE NOT EXISTS (SELECT 1 FROM users u WHERE u.id = s.user_id)"));
-                // The approver console deliberately hides a request from the
-                // person who RAISED it — you do not approve your own document.
-                // So a request raised and signed by the same person is visible
-                // to nobody there, however healthy its data is. That reads as a
-                // broken console and is not one.
-                // NOTE: no single quote may appear anywhere in this script. The
-                // whole program is a single-quoted shell argument, so one quote
-                // ends it and the box then waits on stdin until the run times
-                // out — which is what happened the first time this was written.
-                // Literals are bound, never inlined.
-                const scalarP = async (sql, p) => (await c.execute(sql, p))[0][0].n;
-                console.log("approved requests raised and signed by the same person: " + await scalarP(
-                  "SELECT COUNT(*) AS n FROM requests r WHERE r.status = ?" +
-                  " AND (r.approver_id IS NULL OR r.approver_id = r.requestor_id)" +
-                  " AND NOT EXISTS (SELECT 1 FROM request_steps st" +
-                  " JOIN request_step_signers sg ON sg.step_id = st.id" +
-                  " WHERE st.request_id = r.id AND sg.user_id <> r.requestor_id)", ["approved"]));
-                console.log("distinct requestors among approved requests: " + await scalarP(
-                  "SELECT COUNT(DISTINCT requestor_id) AS n FROM requests WHERE status = ?", ["approved"]));
-                await c.end();
-              })().catch(e => console.log("DB ERROR: " + e.code + " — " + e.message));
-            ' 2>&1 | tail -12
+            echo "=============== 13. disk, inodes, and what is holding MySQL locks (read-only) ==============="
+            echo "--- disk usage ---"
+            df -h / /home /var/lib/mysql 2>/dev/null | sort -u
+            echo "--- inode usage (/) ---"
+            df -i / 2>/dev/null | tail -1
+            echo "--- uploads size ---"
+            du -sh /home/ubuntu/OneSign/server/uploads 2>/dev/null
+            du -sh /home/ubuntu/OneSign/server/uploads/* 2>/dev/null | sort -h | tail -6
+            echo "--- biggest things under /home/ubuntu (top 8) ---"
+            du -xsh /home/ubuntu/* 2>/dev/null | sort -h | tail -8
+            echo "--- open InnoDB transactions, lock waits, process list ---"
+            cd /home/ubuntu/OneSign/server 2>/dev/null || exit 0
+            cat > scripts/.locks-tmp.mjs <<'MJS'
+            // Read-only: lists open transactions, who is blocking whom, and long-idle sessions.
+            // Prints thread ids, users, hosts, ages and query text only — never any credential.
+            import mysql from "mysql2/promise";
+            const cfg = { host: process.env.DB_HOST || "localhost", port: parseInt(process.env.DB_PORT || "3306", 10),
+              user: process.env.DB_USER || "root", password: process.env.DB_PASSWORD || "", database: process.env.DB_NAME || "signflow" };
+            if (process.env.DB_SOCKET_PATH) cfg.socketPath = process.env.DB_SOCKET_PATH;
+            const c = await mysql.createConnection(cfg);
+            const show = (title, rows) => { console.log(`${title}: ${rows.length}`); for (const r of rows) console.log("   " + JSON.stringify(r)); };
+            const [trx] = await c.query(`SELECT trx_id, trx_state, trx_started, TIMESTAMPDIFF(SECOND, trx_started, NOW()) AS age_s,
+              trx_mysql_thread_id AS thread, trx_rows_locked, trx_rows_modified, LEFT(trx_query, 160) AS query
+              FROM information_schema.innodb_trx ORDER BY trx_started`);
+            show("open transactions", trx);
+            let waits = [];
+            try { [waits] = await c.query(`SELECT waiting_pid, LEFT(waiting_query,120) AS waiting_query, blocking_pid, LEFT(blocking_query,120) AS blocking_query, wait_age FROM sys.innodb_lock_waits`); }
+            catch (e) { console.log("sys.innodb_lock_waits unavailable (" + e.message + ") — trying performance_schema");
+              try { [waits] = await c.query(`SELECT r.trx_mysql_thread_id AS waiting_pid, LEFT(r.trx_query,120) AS waiting_query,
+                b.trx_mysql_thread_id AS blocking_pid, LEFT(b.trx_query,120) AS blocking_query, TIMESTAMPDIFF(SECOND,b.trx_started,NOW()) AS blocker_age_s
+                FROM performance_schema.data_lock_waits w
+                JOIN information_schema.innodb_trx r ON r.trx_id = w.REQUESTING_ENGINE_TRANSACTION_ID
+                JOIN information_schema.innodb_trx b ON b.trx_id = w.BLOCKING_ENGINE_TRANSACTION_ID`); }
+              catch (e2) { console.log("lock-wait view unavailable: " + e2.message); } }
+            show("lock waits (who is blocking whom)", waits);
+            const [pl] = await c.query(`SELECT id, user, host, db, command, time AS secs, state, LEFT(info,140) AS info
+              FROM information_schema.processlist WHERE command <> 'Sleep' OR time > 300 ORDER BY time DESC LIMIT 30`);
+            show("process list (active, or idle > 5 min)", pl);
+            const [vars] = await c.query(`SHOW VARIABLES WHERE Variable_name IN ('innodb_lock_wait_timeout','max_connections','wait_timeout')`);
+            show("relevant variables", vars);
+            const [st] = await c.query(`SHOW GLOBAL STATUS WHERE Variable_name IN ('Threads_connected','Threads_running','Innodb_row_lock_waits','Innodb_row_lock_time_max','Innodb_row_lock_current_waits')`);
+            show("lock/connection status", st);
+            await c.end();
+            MJS
+            node --env-file=.env scripts/.locks-tmp.mjs 2>&1 || echo "lock inspection could not run on this box"
+            rm -f scripts/.locks-tmp.mjs
+
+            echo "=============== 14. what is filling the disk (read-only) ==============="
+            echo "--- top-level dirs on the root filesystem ---"
+            sudo du -xsh /* 2>/dev/null | sort -h | tail -12
+            echo "--- /var breakdown ---"
+            sudo du -xsh /var/* 2>/dev/null | sort -h | tail -10
+            echo "--- mysql data dir and binary logs ---"
+            sudo du -sh /var/lib/mysql 2>/dev/null
+            sudo ls -la /var/lib/mysql 2>/dev/null | grep -iE "binlog|bin\.[0-9]|relay|ib_logfile|ibdata|undo|ibtmp" | awk '{print $5, $9}' | sort -n | tail -12
+            sudo du -ch /var/lib/mysql/binlog.* 2>/dev/null | tail -1
+            echo "--- logs ---"
+            sudo du -xsh /var/log /var/log/journal /var/log/nginx 2>/dev/null
+            sudo ls -laS /var/log 2>/dev/null | awk 'NR>1{print $5, $9}' | head -8
+            du -sh /home/ubuntu/.pm2/logs 2>/dev/null; ls -laS /home/ubuntu/.pm2/logs 2>/dev/null | awk 'NR>1{print $5, $9}' | head -6
+            echo "--- caches, snaps, tmp ---"
+            sudo du -xsh /var/cache/apt /var/lib/snapd /snap /tmp /var/tmp 2>/dev/null
+            echo "--- deleted-but-still-open files holding space ---"
+            sudo lsof -nP +L1 2>/dev/null | awk 'NR>1{print $7, $1, $2, $9}' | sort -n | tail -8

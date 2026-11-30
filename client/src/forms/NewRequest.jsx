@@ -4,20 +4,25 @@
 import { useState, useEffect, useRef, useMemo, Suspense, lazy } from "react";
 import {
   Upload, X, FileText, FileSpreadsheet, Stamp, GitBranch, Zap,
-  Building2, Trash2, Plus, Send, Calendar, Save, ChevronUp, ChevronDown, Lock
+  Building2, Trash2, Plus, Send, Calendar, Save, ChevronUp, ChevronDown, Lock, Paperclip
 } from "lucide-react";
-import { STEP_COLORS, REQUEST_TYPES, MAX_UPLOAD_MB, MAX_UPLOAD_BYTES } from "../lib/constants.js";
+import { STEP_COLORS, fileTooLarge, UPLOAD_LIMIT_TEXT } from "../lib/constants.js";
 import { SIGNATURE_HEIGHTS_MM, SIGNATURE_PRESETS, DATE_HEIGHT_MM, DATE_ASPECT, DEFAULT_SIGNATURE_ASPECT, getPreset, setPreset } from "../lib/boxSize.js";
 import { BackHeader } from "../components/BackHeader.jsx";
 import { Section } from "../components/Section.jsx";
 import { api } from "../api.js";
+import { FileDrop, asInputEvent } from "../components/FileDrop.jsx";
+import { TypePicker, ChosenType } from "../components/TypePicker.jsx";
 
 // Who a requestor may pick as a signer for a team: the designated approvers,
 // or — when the team has none yet — its own members. Falls back gracefully if
 // an older payload only carries `approvers`.
 export const teamSigners = (t) =>
   (t?.signers?.length ? t.signers : (t?.approvers?.length ? t.approvers : (t?.members || [])));
-const usesMembers = (t) => !(t?.approvers?.length) && (t?.members?.length > 0);
+// Non-admins get counts, not the lists themselves (server/src/privacy.js).
+export const approverCount = (t) => t?.approverCount ?? (t?.approvers?.length || 0);
+export const memberCount = (t) => t?.memberCount ?? (t?.members?.length || 0);
+const usesMembers = (t) => approverCount(t) === 0 && memberCount(t) > 0;
 // 1st / 2nd / 3rd / 4th … — labels the signing order within a step.
 export const ord = (n) => { const s = ["th", "st", "nd", "rd"], v = n % 100; return `${n}${s[(v - 20) % 10] || s[v] || s[0]}`; };
 
@@ -27,7 +32,7 @@ const DocPreview = lazy(() => ViewerModule().then(m => ({ default: m.DocPreview 
 const ViewerFallback = () =>
   <div className="card p-10 text-sm opacity-50 text-center">Loading viewer…</div>;
 
-export function NewRequest({ user, teams, users, addRequest, notify, onDone, defaultType, presetWorkflow, defaultConfidential = false }) {
+export function NewRequest({ user, teams, users, addRequest, notify, onDone, defaultType, presetWorkflow, defaultConfidential = false, orgId = null }) {
   const [file, setFile] = useState(null);
   const [docRotation, setDocRotation] = useState(0); // 0/90/180/270 — squared up before placing, baked in on submit
   const [mode, setMode] = useState(presetWorkflow ? "workflow" : "single"); // "single" | "workflow" | "direct"
@@ -35,6 +40,16 @@ export function NewRequest({ user, teams, users, addRequest, notify, onDone, def
   // Confidential: encrypted at rest, IT Admin locked out, and every view
   // needs a fresh emailed code. Hidden unless the server has a key configured.
   const [confidential, setConfidential] = useState(defaultConfidential);
+  // The type is chosen first, from an animated list, unless the caller already
+  // knows it (a quick action or a saved workflow).
+  const [typePicked, setTypePicked] = useState(!!defaultType || !!presetWorkflow);
+  const pickType = (key) => {
+    // The Confidential type is always confidential; leaving it drops that again.
+    if (key === "confidential") setConfidential(true);
+    else if (requestType === "confidential") setConfidential(defaultConfidential);
+    setRequestType(key);
+    setTypePicked(true);
+  };
   const [confAvailable, setConfAvailable] = useState(false);
   const [note, setNote] = useState("");
   const [busy, setBusy] = useState(false);
@@ -112,12 +127,14 @@ export function NewRequest({ user, teams, users, addRequest, notify, onDone, def
   const validFile = (f, errs) => {
     const ext = f.name.split(".").pop().toLowerCase();
     if (!["pdf", "xlsx", "xls"].includes(ext)) { errs.push(`${f.name}: only PDF or Excel`); return null; }
-    if (f.size > MAX_UPLOAD_BYTES) { errs.push(`${f.name}: over ${MAX_UPLOAD_MB} MB`); return null; }
+    const tooBig = fileTooLarge(f);
+    if (tooBig) { errs.push(tooBig); return null; }
     return ext;
   };
   const readDoc = (f) => new Promise(resolve => {
     const r = new FileReader();
     r.onload = () => resolve({
+      uid: "d" + Math.random().toString(36).slice(2, 9),
       name: f.name, base64: r.result, type: f.type, blob: f,
       ext: f.name.split(".").pop().toLowerCase() === "pdf" ? "pdf" : "xlsx",
       teamId: "", markers: [],
@@ -576,24 +593,20 @@ export function NewRequest({ user, teams, users, addRequest, notify, onDone, def
   // Shared by the single-document form and the batch flow.
   const typeSection = (
           <Section n="00" title="Request type" desc="Classifying the request lets approvers batch-process documents of the same kind.">
-            <div className="grid sm:grid-cols-2 lg:grid-cols-3 gap-3">
-              {REQUEST_TYPES.map(t => {
-                const active = requestType === t.key;
-                return (
-                  <button key={t.key} onClick={() => setRequestType(t.key)}
-                    className={`card p-3 text-left tile-hover ${active ? "ring-2" : ""}`}
-                    style={{ borderLeft: `4px solid ${t.color}`, backgroundColor: active ? "rgba(184,137,74,.08)" : undefined }}>
-                    <div className="text-sm font-medium">{t.label}</div>
-                    <div className="text-xs opacity-60 mt-0.5">{t.desc}</div>
-                  </button>
-                );
-              })}
-            </div>
+            <ChosenType org={orgId} typeKey={requestType} onChange={() => setTypePicked(false)} />
 
             {/* Confidential — encrypted at rest, admin locked out, code needed to
                 view. Hidden entirely when the server holds no key, so we never
                 promise protection the backend cannot deliver. */}
-            {confAvailable && (
+            {confAvailable && requestType === "confidential" && (
+              <div className="card p-4 mt-3 flex items-start gap-3" style={{ borderLeft: "4px solid var(--c-gold)", backgroundColor: "rgba(184,137,74,.08)" }}>
+                <Lock size={14} className="mt-0.5 shrink-0" style={{ color: "var(--c-gold)" }} />
+                <div className="text-xs opacity-80">
+                  Confidential documents are always encrypted. Only you and the signers can open them, with a one-time code emailed to the viewer — IT support cannot view or recover them.
+                </div>
+              </div>
+            )}
+            {confAvailable && requestType !== "confidential" && (
               <label className="card p-4 mt-3 flex items-start gap-3 cursor-pointer tile-hover"
                 style={{ borderLeft: "4px solid var(--c-gold)", backgroundColor: confidential ? "rgba(184,137,74,.08)" : undefined }}>
                 <input type="checkbox" className="mt-1" checked={confidential}
@@ -613,6 +626,16 @@ export function NewRequest({ user, teams, users, addRequest, notify, onDone, def
           </Section>
   );
 
+  // ---------- STEP 1: what kind of request ----------
+  if (!typePicked) {
+    return (
+      <div>
+        <BackHeader back={onDone} title="Make a new request" />
+        <TypePicker org={orgId} onPick={pickType} />
+      </div>
+    );
+  }
+
   // ---------- BATCH: several documents in one go ----------
   if (docs.length > 0) {
     return (
@@ -620,7 +643,7 @@ export function NewRequest({ user, teams, users, addRequest, notify, onDone, def
         docs={docs} setDocs={setDocs} teams={teams} typeSection={typeSection}
         addRequest={addRequest} notify={notify} onDone={onDone}
         requestType={requestType} confidential={confidential}
-        onAddFiles={handleFile} maxDocs={MAX_DOCS}
+        onAddFiles={handleFile} maxDocs={MAX_DOCS} orgId={orgId}
         onStartOver={() => setDocs([])}
       />
     );
@@ -638,20 +661,22 @@ export function NewRequest({ user, teams, users, addRequest, notify, onDone, def
           <li className="flex gap-2"><span className="font-mono opacity-50">04</span> Submit. Each signer is notified in turn.</li>
         </ol>
       </div>
-      <div className="space-y-6 mt-6 min-w-0">
+      {/* sf-form-in: the sections rise in, in turn, after the type is chosen (TypePicker.jsx). */}
+      <div className="sf-form-in space-y-6 mt-6 min-w-0">
 
           {/* 0. type */}
           {typeSection}
 
           {/* 1. upload (every request type, including leave, uploads its own document) */}
-          <Section n="01" title="Upload documents" desc={`PDF or Excel (.xlsx) up to ${MAX_UPLOAD_MB} MB each. Pick several files to send a batch.`}>
+          <Section n="01" title="Upload documents" desc={`${UPLOAD_LIMIT_TEXT} each. Pick several files to send a batch.`}>
             {!file ? (
-              <label className="card p-10 flex flex-col items-center justify-center text-center cursor-pointer" style={{ borderStyle: "dashed" }}>
+              <FileDrop onFiles={fs => handleFile(asInputEvent(fs))}
+                className="card p-10 flex flex-col items-center justify-center text-center cursor-pointer" style={{ borderStyle: "dashed" }}>
                 <Upload size={24} className="opacity-50 mb-3" />
-                <div className="font-medium">Click to select one or more files</div>
+                <div className="font-medium">Click to select one or more files — or drag them here</div>
                 <div className="text-xs opacity-60 mt-1">PDF · XLSX — up to {MAX_DOCS} at once</div>
                 <input type="file" multiple className="hidden" accept=".pdf,.xlsx,.xls" onChange={handleFile} />
-              </label>
+              </FileDrop>
             ) : (
               <div className="card p-5 flex items-center gap-4">
                 {file.ext === "pdf" ? <FileText size={22} /> : <FileSpreadsheet size={22} />}
@@ -732,8 +757,8 @@ export function NewRequest({ user, teams, users, addRequest, notify, onDone, def
               <div className="grid sm:grid-cols-3 gap-3">
                 {teams.map(t => {
                   const active = targetTeam === t.id;
-                  const nApprovers = (t.approvers || []).length;
-                  const nMembers = (t.members || []).length;
+                  const nApprovers = approverCount(t);
+                  const nMembers = memberCount(t);
                   // "Any approver signs" needs a designated approver. A team with only
                   // members is still usable — via Multi-step workflow, where the
                   // requestor names the signers and their order.
@@ -780,7 +805,7 @@ export function NewRequest({ user, teams, users, addRequest, notify, onDone, def
                         onClick={() => {
                           // adding a person immediately arms signature placement for them
                           const newIdx = directSigners.length;
-                          setDirectSigners(list => [...list, { userId: u.id, name: u.name, email: u.email, hasSignature: u.hasSignature, signatureAspect: u.signatureAspect, boxes: [], dateFields: [] }]);
+                          setDirectSigners(list => [...list, { userId: u.id, name: u.name, hint: u.email || u.hint, hasSignature: u.hasSignature, signatureAspect: u.signatureAspect, boxes: [], dateFields: [] }]);
                           setDirectQuery("");
                           setSelfPlacing(null); setSignerDatePlacing(false);
                           setPlacingSlot({ directIdx: newIdx, kind: "signature" });
@@ -788,7 +813,7 @@ export function NewRequest({ user, teams, users, addRequest, notify, onDone, def
                         className="w-full text-left px-3 py-2 rounded card tile-hover flex items-center justify-between gap-3">
                         <div className="min-w-0">
                           <div className="text-sm font-medium truncate">{u.name}</div>
-                          <div className="text-xs opacity-60 font-mono truncate">{u.email}</div>
+                          <div className="text-xs opacity-60 font-mono truncate">{u.email || u.hint}</div>
                         </div>
                         <span className="flex items-center gap-2 shrink-0">
                           {!u.hasSignature && <span className="pill pill-rejected text-[10px]">no signature yet</span>}
@@ -928,7 +953,7 @@ export function NewRequest({ user, teams, users, addRequest, notify, onDone, def
                           </div>
                           {team && usesMembers(team) && (
                             <div className="text-[10px] mb-2 px-2 py-1 rounded" style={{ backgroundColor: "rgba(184,137,74,.12)", color: "var(--c-sand)" }}>
-                              No approver designated for {team.name} — choosing from its {(team.members || []).length} member(s).
+                              No approver designated for {team.name} — choosing from its {memberCount(team)} member(s).
                             </div>
                           )}
 
@@ -1091,7 +1116,7 @@ function UserPick({ value, onPick, onClear, placeholder }) {
     return (
       <div className="card px-3 py-2 inline-flex items-center gap-2" style={{ backgroundColor: "rgba(184,137,74,.08)" }}>
         <span className="text-sm font-medium">{value.name}</span>
-        <span className="text-xs opacity-50">{value.email}</span>
+        <span className="text-xs opacity-50">{value.hint}</span>
         <button className="btn-ghost !p-0.5" title="Choose someone else" onClick={onClear}><X size={12} /></button>
       </div>
     );
@@ -1108,9 +1133,9 @@ function UserPick({ value, onPick, onClear, placeholder }) {
         <div className="card mt-1 divide-y" style={{ borderColor: "var(--c-ink-08)" }}>
           {results.map(u => (
             <button key={u.id} className="w-full text-left px-3 py-2 text-sm hover:opacity-80 flex items-center justify-between gap-2"
-              onClick={() => { onPick({ userId: u.id, name: u.name, email: u.email }); setQ(""); setResults([]); }}>
+              onClick={() => { onPick({ userId: u.id, name: u.name, hint: u.email || u.hint }); setQ(""); setResults([]); }}>
               <span className="font-medium truncate">{u.name}</span>
-              <span className="text-xs opacity-50 truncate">{u.email}</span>
+              <span className="text-xs opacity-50 truncate">{u.email || u.hint}</span>
             </button>
           ))}
         </div>
@@ -1119,7 +1144,7 @@ function UserPick({ value, onPick, onClear, placeholder }) {
   );
 }
 
-function MultiDocFlow({ docs, setDocs, typeSection, addRequest, notify, onDone, requestType, confidential, onAddFiles, maxDocs, onStartOver }) {
+function MultiDocFlow({ docs, setDocs, typeSection, addRequest, notify, onDone, requestType, confidential, onAddFiles, maxDocs, onStartOver, orgId = null }) {
   const [routing, setRouting] = useState(null);   // null | "same" | "different"
   const [approverAll, setApproverAll] = useState(null); // {userId, name, email}
   const [active, setActive] = useState(0);
@@ -1154,9 +1179,32 @@ function MultiDocFlow({ docs, setDocs, typeSection, addRequest, notify, onDone, 
   };
 
   const approverFor = (d) => routing === "same" ? approverAll : d.approver;
-  const docReady = (d) => d.markers.length > 0 && !!(approverFor(d) && approverFor(d).userId);
-  const allReady = routing && docs.length > 0 && docs.every(docReady);
+
+  // Supporting documents that nobody signs. An HQHB practice, so the control is
+  // absent elsewhere — and the server refuses regardless, since the routes 404
+  // off HQHB. Keyed on the DEPLOYMENT's organisation rather than user.orgId:
+  // users created on the WAQF box before org_id was set on insert still read as
+  // 'hqhb', so gating on the stored column would show this to WAQF requestors.
+  const attachmentsAllowed = orgId === "hqhb";
+  const isAttachment = (d) => attachmentsAllowed && d.mode === "attachment";
+  const signedDocs = docs.filter(d => !isAttachment(d));
+
+  // With exactly one document being signed there is only one thing a supporting
+  // document could go with, so it is chosen automatically. The picker still
+  // appears when there are several, where the answer is genuinely a choice.
+  const soleSignedUid = signedDocs.length === 1 ? signedDocs[0].uid : null;
+  const parentOf = (d) => d.attachTo || soleSignedUid;
+
+  const docReady = (d) => isAttachment(d)
+    ? !!parentOf(d) && signedDocs.some(x => x.uid === parentOf(d))
+    : d.markers.length > 0 && !!(approverFor(d) && approverFor(d).userId);
+  // Something has to be signed: a batch of attachments alone has nothing to
+  // approve and nothing to attach to.
+  const allReady = routing && docs.length > 0 && signedDocs.length > 0 && docs.every(docReady);
   const notReadyCount = docs.filter(d => !docReady(d)).length;
+  // Counted apart so a review-only document is never told it needs a signature.
+  const needsSigning = docs.filter(d => !isAttachment(d) && !docReady(d)).length;
+  const needsParent = docs.filter(d => isAttachment(d) && !docReady(d)).length;
 
   // ---- submit: one request per document; failures stay in the queue ----
   const submit = async () => {
@@ -1164,9 +1212,12 @@ function MultiDocFlow({ docs, setDocs, typeSection, addRequest, notify, onDone, 
     const failed = [];
     const okIdx = new Set();
     const createdIds = [];
-    for (let i = 0; i < docs.length; i++) {
-      const d = docs[i];
-      setProgress("Sending " + (i + 1) + " of " + docs.length + "…");
+    // Only signed documents become requests. The rest are uploaded onto them
+    // afterwards, keyed by the uid the "attach to" picker stored.
+    const idByUid = new Map();
+    for (let i = 0; i < signedDocs.length; i++) {
+      const d = signedDocs[i];
+      setProgress("Sending " + (i + 1) + " of " + signedDocs.length + "…");
       try {
         const person = approverFor(d);
         // deferNotify: the per-document email is held back; after the loop one
@@ -1178,9 +1229,27 @@ function MultiDocFlow({ docs, setDocs, typeSection, addRequest, notify, onDone, 
             dateFields: [] }],
           note, requestType, confidential, deferNotify: true,
         });
-        if (r?.request?.id) createdIds.push(r.request.id);
-        okIdx.add(i);
+        if (r?.request?.id) { createdIds.push(r.request.id); idByUid.set(d.uid, r.request.id); }
+        okIdx.add(docs.indexOf(d));
       } catch (e) { failed.push(d.name + ": " + (e.message || "failed")); }
+    }
+
+    // Attachments ride along. Uploaded AFTER their parent request exists but
+    // BEFORE notifyBatch below, so an approver is never told about a request
+    // whose supporting document has not landed yet.
+    for (const d of docs) {
+      if (!isAttachment(d)) continue;
+      const parentId = idByUid.get(parentOf(d));
+      if (!parentId) { failed.push(d.name + ": the document it attaches to was not sent"); continue; }
+      try {
+        setProgress("Attaching " + d.name + "…");
+        // Position relative to the document it goes with, taken straight from the
+        // order in the Documents list: above it renders above, below renders below.
+        const parentDoc = docs.find(x => x.uid === parentOf(d));
+        const sortOrder = docs.indexOf(d) - docs.indexOf(parentDoc);
+        await api.addAttachment(parentId, d.blob, sortOrder);
+        okIdx.add(docs.indexOf(d));
+      } catch (e) { failed.push(d.name + ": " + (e.message || "could not be attached")); }
     }
     // One summary notice per signer, listing their documents by name. If this
     // fails the requests still exist and show in the approver's Awaiting list —
@@ -1205,11 +1274,15 @@ function MultiDocFlow({ docs, setDocs, typeSection, addRequest, notify, onDone, 
   return (
     <div>
       <BackHeader back={onDone} title="Make a new request" step={docs.length + " document" + (docs.length === 1 ? "" : "s")} />
-      <div className="space-y-6 mt-6 min-w-0">
+      {/* sf-form-in: the sections rise in, in turn, after the type is chosen (TypePicker.jsx). */}
+      <div className="sf-form-in space-y-6 mt-6 min-w-0">
         {typeSection}
 
         {/* 01 — the batch */}
-        <Section n="01" title={"Documents (" + docs.length + "/" + maxDocs + ")"} desc="Each document becomes its own request with its own tracking.">
+        <Section n="01" title={"Documents (" + docs.length + "/" + maxDocs + ")"}
+          desc={attachmentsAllowed
+            ? "Each document being signed becomes its own request. Use the 📎 on a document that only needs reading — it is sent along with the signed one and needs no signature."
+            : "Each document becomes its own request with its own tracking."}>
           <div className="flex flex-wrap items-center gap-2">
             {docs.map((d, i) => (
               <div key={i}
@@ -1218,18 +1291,35 @@ function MultiDocFlow({ docs, setDocs, typeSection, addRequest, notify, onDone, 
                 onClick={() => setActive(i)}>
                 {d.ext === "pdf" ? <FileText size={14} /> : <FileSpreadsheet size={14} />}
                 <span className="text-sm truncate" style={{ maxWidth: 180 }}>{d.name}</span>
-                {docReady(d)
-                  ? <span className="text-[10px] font-mono" style={{ color: "var(--c-forest)" }}>✓ {d.markers.length}</span>
-                  : <span className="text-[10px] opacity-50 font-mono">{d.markers.length || "–"}</span>}
+                {isAttachment(d)
+                  ? <span className="text-[10px] font-mono" style={{ color: "var(--c-gold)" }}>support</span>
+                  : docReady(d)
+                    ? <span className="text-[10px] font-mono" style={{ color: "var(--c-forest)" }}>✓ {d.markers.length}</span>
+                    : <span className="text-[10px] opacity-50 font-mono">{d.markers.length || "–"}</span>}
+                {attachmentsAllowed && (
+                  <button className="btn-ghost !p-0.5"
+                    title={isAttachment(d)
+                      ? "This is a supporting document — click to require a signature on it instead"
+                      : "No signature needed on this one — send it as a supporting document"}
+                    onClick={e => {
+                      e.stopPropagation();
+                      patchDoc(i, isAttachment(d)
+                        ? { mode: "signature", attachTo: null }
+                        : { mode: "attachment", approver: null, markers: [] });
+                    }}>
+                    <Paperclip size={12} style={{ opacity: isAttachment(d) ? 1 : 0.4 }} />
+                  </button>
+                )}
                 <button className="btn-ghost !p-0.5" title="Remove this document"
                   onClick={e => { e.stopPropagation(); removeDoc(i); }}><X size={12} /></button>
               </div>
             ))}
             {docs.length < maxDocs && (
-              <label className="card px-3 py-2 flex items-center gap-2 cursor-pointer tile-hover" style={{ borderStyle: "dashed" }}>
+              <FileDrop onFiles={fs => onAddFiles(asInputEvent(fs))} title="Add more — or drag files here"
+                className="card px-3 py-2 flex items-center gap-2 cursor-pointer tile-hover" style={{ borderStyle: "dashed" }}>
                 <Plus size={14} className="opacity-60" /><span className="text-sm opacity-70">Add more</span>
                 <input type="file" multiple className="hidden" accept=".pdf,.xlsx,.xls" onChange={onAddFiles} />
-              </label>
+              </FileDrop>
             )}
             <button className="btn-ghost text-xs" onClick={onStartOver}>Start over</button>
           </div>
@@ -1262,6 +1352,35 @@ function MultiDocFlow({ docs, setDocs, typeSection, addRequest, notify, onDone, 
         {routing && doc && (
           <Section n="03" title={"Place the signature boxes — " + doc.name}
             desc={"Document " + Math.min(active + 1, docs.length) + " of " + docs.length + ". Click-drag on the document; every drag adds another box."}>
+            {attachmentsAllowed && (
+              <div className="flex items-center gap-2 mb-3 text-xs">
+                <button type="button" onClick={() => patchDoc(active, { mode: "signature", attachTo: null })}
+                  className={"btn-ghost " + (isAttachment(doc) ? "" : "ring-2")}>Needs a signature</button>
+                <button type="button" onClick={() => patchDoc(active, { mode: "attachment", approver: null, markers: [] })}
+                  className={"btn-ghost " + (isAttachment(doc) ? "ring-2" : "")}>Send as supporting document</button>
+              </div>
+            )}
+
+            {isAttachment(doc) ? (
+              <div className="card p-4">
+                <div className="text-sm font-medium mb-1">Nobody signs this document</div>
+                <div className="text-xs opacity-70 mb-3">
+                  It goes to the approver with the document you choose below, for them to read
+                  before deciding. It is never signed and never added to the signed copy.
+                </div>
+                <select value={parentOf(doc) || ""} onChange={e => patchDoc(active, { attachTo: e.target.value || null })}
+                  className="w-full">
+                  <option value="">Which document should it go with?</option>
+                  {signedDocs.map(sd => <option key={sd.uid} value={sd.uid}>{sd.name}</option>)}
+                </select>
+                {signedDocs.length === 0 && (
+                  <div className="text-xs mt-2" style={{ color: "#8B6914" }}>
+                    Every document is marked as supporting. At least one has to be signed.
+                  </div>
+                )}
+              </div>
+            ) : (
+            <>
             {routing === "different" && (
               <div className="mb-3">
                 <UserPick value={doc.approver || null}
@@ -1275,9 +1394,13 @@ function MultiDocFlow({ docs, setDocs, typeSection, addRequest, notify, onDone, 
                 boxSpec={{ heightMm: SIGNATURE_HEIGHTS_MM.standard, aspect: DEFAULT_SIGNATURE_ASPECT }}
                 onAddMarker={onAddMarker} onUpdateMarker={onUpdateMarker} onDeleteMarker={onDeleteMarker} />
             </Suspense>
+            </>
+            )}
             <div className="flex items-center justify-between mt-3 text-xs">
               <button className="btn-ghost" disabled={active === 0} onClick={() => setActive(a => a - 1)}>&lsaquo; Previous document</button>
-              <span className="opacity-60">{doc.markers.length} box{doc.markers.length === 1 ? "" : "es"} on this document</span>
+              <span className="opacity-60">{isAttachment(doc)
+                ? "Supporting document — not signed"
+                : doc.markers.length + " box" + (doc.markers.length === 1 ? "" : "es") + " on this document"}</span>
               <button className="btn-ghost" disabled={active >= docs.length - 1} onClick={() => setActive(a => a + 1)}>Next document &rsaquo;</button>
             </div>
           </Section>
@@ -1290,12 +1413,27 @@ function MultiDocFlow({ docs, setDocs, typeSection, addRequest, notify, onDone, 
               placeholder="Optional note for the approver(s)…" className="w-full mb-3" />
             {!allReady && (
               <div className="text-xs mb-3 px-3 py-2 rounded inline-block" style={{ backgroundColor: "rgba(184,137,74,.10)", color: "#8B6914" }}>
-                {notReadyCount} document{notReadyCount === 1 ? " still needs" : "s still need"} an approver and at least one signature box.
+                {signedDocs.length === 0
+                  ? "At least one document has to be signed — the rest can go as supporting documents."
+                  : [
+                      needsSigning > 0
+                        ? needsSigning + " document" + (needsSigning === 1 ? "" : "s") + " still " +
+                          (needsSigning === 1 ? "needs" : "need") + " an approver and at least one signature box."
+                        : null,
+                      needsParent > 0
+                        ? needsParent + " supporting document" + (needsParent === 1 ? "" : "s") + " still " +
+                          (needsParent === 1 ? "needs" : "need") + " a document to go with."
+                        : null,
+                    ].filter(Boolean).join(" ")}
               </div>
             )}
             <div className="flex justify-end">
               <button className="btn-primary" disabled={!allReady || busy} onClick={submit}>
-                <Send size={14} /> {busy ? (progress || "Sending…") : "Send " + docs.length + " request" + (docs.length === 1 ? "" : "s")}
+                <Send size={14} /> {busy ? (progress || "Sending…") : (
+                  "Send " + signedDocs.length + " request" + (signedDocs.length === 1 ? "" : "s") +
+                  (docs.length - signedDocs.length > 0
+                    ? " + " + (docs.length - signedDocs.length) + " attachment" + (docs.length - signedDocs.length === 1 ? "" : "s")
+                    : ""))}
               </button>
             </div>
           </Section>

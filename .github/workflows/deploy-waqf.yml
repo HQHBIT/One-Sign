@@ -9,6 +9,22 @@ on:
   # key reach the server without inventing a dummy commit.
   workflow_dispatch:
 
+# One deploy to this box at a time (2026-11-24). Two PRs merged seconds apart
+# started two deploys together; both ran `npm ci` in the same server folder,
+# wrecked each other's node_modules, and the site was down until one was re-run.
+# A deploy that arrives while another is running now WAITS. If several pile up,
+# GitHub keeps only the newest waiting one — which is fine, because "Check for
+# changes" below compares against the last SUCCESSFUL deploy, not the previous
+# push, so a skipped deploy's changes are still picked up.
+concurrency:
+  group: deploy-waqf
+  cancel-in-progress: false
+
+# Read access to this repo's own workflow runs, to find the last good deploy.
+permissions:
+  contents: read
+  actions: read
+
 jobs:
   deploy:
     runs-on: ubuntu-latest
@@ -21,8 +37,23 @@ jobs:
 
       - name: Check for changes
         id: changes
+        env:
+          GH_TOKEN: ${{ github.token }}
         run: |
           BASE=${{ github.event.before }}
+          # On a push, compare against what this box LAST DEPLOYED SUCCESSFULLY,
+          # not just the previous push: with deploys queued, a waiting deploy
+          # can be dropped for a newer one, and a failed deploy never landed —
+          # either way the previous push is not what the box is running.
+          if [ "${{ github.event_name }}" = "push" ]; then
+            LAST_OK=$(gh run list --repo "${{ github.repository }}" --workflow "deploy-waqf.yml" \
+              --branch master --status success --limit 1 --json headSha -q '.[0].headSha' 2>/dev/null || true)
+            if [ -n "$LAST_OK" ] && [ "$LAST_OK" != "$(git rev-parse HEAD)" ] \
+               && git merge-base --is-ancestor "$LAST_OK" HEAD 2>/dev/null; then
+              echo "Last successful deploy: $LAST_OK"
+              BASE=$LAST_OK
+            fi
+          fi
           # Empty on a manual run, all-zeros on the first push to a new branch.
           # Both mean "nothing to compare against" — fall back to the parent, so a
           # dispatch redeploys the app instead of only syncing secrets.
@@ -88,6 +119,8 @@ jobs:
           SENDGRID_FROM_EMAIL: ${{ secrets.SENDGRID_FROM_EMAIL }}
           SENDGRID_FROM_NAME: ${{ secrets.SENDGRID_FROM_NAME }}
           CONFIDENTIAL_KEY: ${{ secrets.CONFIDENTIAL_KEY }}
+          ISSUE_HOOK_SECRET: ${{ secrets.ISSUE_HOOK_SECRET }}
+          ISSUE_REPORT_EMAIL: ${{ secrets.ISSUE_REPORT_EMAIL }}
           # Amazon S3, with the one IAM key every box and the copy workflow share.
           # No endpoint and no path-style: an empty endpoint is what selects AWS.
           STORAGE_ENDPOINT: ""
@@ -106,7 +139,7 @@ jobs:
           host: ${{ secrets.WAQF_EC2_HOST }}
           username: ubuntu
           key: ${{ secrets.WAQF_EC2_SSH_KEY }}
-          envs: SENDGRID_API_KEY,SENDGRID_FROM_EMAIL,SENDGRID_FROM_NAME,CONFIDENTIAL_KEY,STORAGE_ENDPOINT,STORAGE_REGION,STORAGE_BUCKET,STORAGE_FORCE_PATH_STYLE,STORAGE_ACCESS_KEY,STORAGE_SECRET_KEY,DB_HOST,DB_PORT,DB_USER,DB_PASSWORD,DB_NAME,JWT_SECRET
+          envs: SENDGRID_API_KEY,SENDGRID_FROM_EMAIL,SENDGRID_FROM_NAME,CONFIDENTIAL_KEY,STORAGE_ENDPOINT,STORAGE_REGION,STORAGE_BUCKET,STORAGE_FORCE_PATH_STYLE,STORAGE_ACCESS_KEY,STORAGE_SECRET_KEY,DB_HOST,DB_PORT,DB_USER,DB_PASSWORD,DB_NAME,JWT_SECRET,ISSUE_HOOK_SECRET,ISSUE_REPORT_EMAIL
           script: |
             export NVM_DIR="$HOME/.nvm"
             [ -s "$NVM_DIR/nvm.sh" ] && . "$NVM_DIR/nvm.sh"
@@ -215,6 +248,10 @@ jobs:
             # a box with no ORG_SLUG shows visitors a "not set up" page instead of
             # guessing, which would put them at another organisation's door.
             set_env ORG_SLUG "waqf"
+            # Issue notifications: the shared secret reops presents, and where the
+            # notification goes. Unset secrets arrive empty and set_env skips them.
+            set_env ISSUE_HOOK_SECRET "$ISSUE_HOOK_SECRET"
+            set_env ISSUE_REPORT_EMAIL "$ISSUE_REPORT_EMAIL"
             # Preflight: never start a process that cannot boot. Without these the
             # app falls back to root@localhost with no password and the hardcoded
             # "dev-secret-change-me" token key, so it crash-loops behind a green
@@ -236,7 +273,7 @@ jobs:
             # and db.js destructures with defaults, which apply to undefined but not
             # to "". That is what took UAT down on 2026-08-29: DB_USER arrived empty
             # and the app tried to connect as ''@'localhost'.
-            unset SENDGRID_API_KEY SENDGRID_FROM_EMAIL SENDGRID_FROM_NAME \
+            unset SENDGRID_API_KEY ISSUE_HOOK_SECRET ISSUE_REPORT_EMAIL SENDGRID_FROM_EMAIL SENDGRID_FROM_NAME \
                   CONFIDENTIAL_KEY STORAGE_ENDPOINT STORAGE_REGION STORAGE_BUCKET \
                   STORAGE_FORCE_PATH_STYLE STORAGE_ACCESS_KEY STORAGE_SECRET_KEY \
                   DB_HOST DB_PORT DB_USER DB_PASSWORD DB_NAME JWT_SECRET \
@@ -280,6 +317,21 @@ jobs:
             if ! grep -q 'webmanifest' /etc/nginx/mime.types 2>/dev/null; then
               sudo sed -i '/types {/a application/manifest+json webmanifest;' /etc/nginx/mime.types
             fi
+            # Upload size: nginx refuses a body over client_max_body_size BEFORE the
+            # app sees it (default 1 MB when unset). PDFs may be 30 MB (see
+            # server/src/uploadLimits.js), so allow 35 MB. Raise any value already
+            # set, and set one at http level when none exists anywhere.
+            for f in /etc/nginx/nginx.conf /etc/nginx/sites-enabled/* /etc/nginx/conf.d/*.conf; do
+              [ -f "$f" ] && sudo sed -i --follow-symlinks -E 's/^([[:space:]]*)client_max_body_size[[:space:]]+[^;]+;/\1client_max_body_size 35m;/' "$f"
+            done
+            if ! sudo nginx -T 2>/dev/null | grep -qE '^[[:space:]]*client_max_body_size'; then
+              echo 'client_max_body_size 35m;' | sudo tee /etc/nginx/conf.d/signflow-upload-size.conf >/dev/null
+            fi
+            if ! sudo nginx -t 2>/dev/null; then
+              echo "nginx config test failed — removing the upload-size file and retrying"
+              sudo rm -f /etc/nginx/conf.d/signflow-upload-size.conf
+            fi
+            echo "nginx upload ceiling now:"; sudo nginx -T 2>/dev/null | grep -E '^[[:space:]]*client_max_body_size' | sed 's/^[[:space:]]*//' | sort | uniq -c
             sudo nginx -t && sudo systemctl reload nginx
             # Retired asset: Leave Approval no longer uses a template. scp does not
             # prune deleted files, so remove the stale copy explicitly (exact name only).

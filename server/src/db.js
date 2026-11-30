@@ -317,8 +317,17 @@ async function runSchema() {
   await tryExec(`ALTER TABLE requests ADD COLUMN signer_date_fields_json TEXT NULL`);
 
   // Requestor can withdraw a still-pending request ('withdrawn' status + timestamp).
-  await tryExec(`ALTER TABLE requests MODIFY COLUMN status ENUM('pending','approved_pending','approved','rejected','withdrawn') NOT NULL`);
+  // 'changes_requested' (HQHB): an approver sent it back with recommendations; it
+  // sits with the requestor until they resubmit. Appended last so existing rows
+  // keep their values.
+  await tryExec(`ALTER TABLE requests MODIFY COLUMN status ENUM('pending','approved_pending','approved','rejected','withdrawn','changes_requested') NOT NULL`);
   await tryExec(`ALTER TABLE requests ADD COLUMN withdrawn_at BIGINT DEFAULT NULL`);
+  // Retention by request type (HQHB, retention.js): the period stamped at
+  // creation (NULL = kept indefinitely), when the requestor was sent their copy,
+  // and when the files were removed. The row itself is never deleted.
+  await tryExec(`ALTER TABLE requests ADD COLUMN retention_days INT NULL`);
+  await tryExec(`ALTER TABLE requests ADD COLUMN retention_notified_at BIGINT NULL`);
+  await tryExec(`ALTER TABLE requests ADD COLUMN files_purged_at BIGINT NULL`);
 
   // Optional voice note recorded by the approver when rejecting.
   await tryExec(`ALTER TABLE requests ADD COLUMN reject_voice_path VARCHAR(255) DEFAULT NULL`);
@@ -392,6 +401,92 @@ async function runSchema() {
     INDEX idx_cal_request (request_id)
   ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci`);
 
+  // ---------- "Send for Shz Saab Approval" — WAQF HOD tracking board ----------
+  // A requestor forwards one of their OWN fully-signed documents to the HOD
+  // (Shz Saab) for visibility. View-only: the HOD sees WHAT was sent and WHEN.
+  // One forward per document, so request_id is unique. WAQF-only in the routes.
+  await tryExec(`CREATE TABLE IF NOT EXISTS shz_forwards (
+    id            VARCHAR(64)  NOT NULL PRIMARY KEY,
+    request_id    VARCHAR(64)  NOT NULL UNIQUE,
+    requestor_id  VARCHAR(64)  NOT NULL,
+    comment       TEXT         DEFAULT NULL,
+    forwarded_at  BIGINT       NOT NULL,
+    org_id        VARCHAR(32)  NOT NULL,
+    INDEX idx_shz_org (org_id),
+    CONSTRAINT fk_shz_request FOREIGN KEY (request_id) REFERENCES requests(id) ON DELETE CASCADE,
+    CONSTRAINT fk_shz_requestor FOREIGN KEY (requestor_id) REFERENCES users(id) ON DELETE CASCADE
+  ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci`);
+  // The Manzuri (Shz Saab's approval) coming back: when the requestor marked it
+  // received, and the copy they uploaded — optional, and may come later.
+  await tryExec(`ALTER TABLE shz_forwards ADD COLUMN manzuri_received_at BIGINT NULL`);
+  await tryExec(`ALTER TABLE shz_forwards ADD COLUMN manzuri_note TEXT NULL`);
+  await tryExec(`ALTER TABLE shz_forwards ADD COLUMN manzuri_file_path VARCHAR(255) NULL`);
+  await tryExec(`ALTER TABLE shz_forwards ADD COLUMN manzuri_file_name VARCHAR(255) NULL`);
+  await tryExec(`ALTER TABLE shz_forwards ADD COLUMN manzuri_file_type VARCHAR(16) NULL`);
+  await tryExec(`ALTER TABLE shz_forwards ADD COLUMN manzuri_uploaded_at BIGINT NULL`);
+
+  // Supporting documents that ride along with a request but are never signed.
+  // A batch where only one document needs a signature sends the rest as these:
+  // the approver reads them to decide, and the signed artefact stays exactly
+  // the document they agreed to sign. Confidentiality is copied from the parent
+  // request at upload — a confidential request must not leak through its
+  // attachments. HQHB-only in the routes.
+  await tryExec(`CREATE TABLE IF NOT EXISTS request_attachments (
+    id           VARCHAR(64)  NOT NULL PRIMARY KEY,
+    request_id   VARCHAR(64)  NOT NULL,
+    file_name    VARCHAR(255) NOT NULL,
+    file_path    VARCHAR(255) NOT NULL,
+    file_type    ENUM('pdf','xlsx') NOT NULL,
+    file_size    BIGINT       NOT NULL DEFAULT 0,
+    confidential TINYINT(1)   NOT NULL DEFAULT 0,
+    uploaded_by  VARCHAR(64)  NOT NULL,
+    uploaded_at  BIGINT       NOT NULL,
+    sort_order   INT          NOT NULL DEFAULT 1,
+    INDEX idx_ra_request (request_id),
+    CONSTRAINT fk_ra_request FOREIGN KEY (request_id) REFERENCES requests(id) ON DELETE CASCADE,
+    CONSTRAINT fk_ra_user FOREIGN KEY (uploaded_by) REFERENCES users(id) ON DELETE CASCADE
+  ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci`);
+
+  // Where a supporting document sits relative to the document being signed, as
+  // the requestor arranged them: negative renders before it, positive after.
+  await tryExec(`ALTER TABLE request_attachments ADD COLUMN sort_order INT NOT NULL DEFAULT 1`);
+
+  // ---------- Recommend changes (HQHB) ----------
+  // A supporting document may need a signature: the requestor places box(es) and
+  // the approval that approves the main document stamps it too.
+  await tryExec(`ALTER TABLE request_attachments ADD COLUMN needs_signature TINYINT(1) NOT NULL DEFAULT 0`);
+  await tryExec(`ALTER TABLE request_attachments ADD COLUMN boxes_json TEXT NULL`);
+  await tryExec(`ALTER TABLE request_attachments ADD COLUMN signed_file_path VARCHAR(255) NULL`);
+  await tryExec(`ALTER TABLE request_attachments ADD COLUMN signed_at BIGINT NULL`);
+  await tryExec(`ALTER TABLE request_attachments ADD COLUMN signed_by VARCHAR(64) NULL`);
+
+  // One row per round of "please change this": who asked, what, when, and how
+  // the requestor answered. The request's own status says where it sits now;
+  // this keeps the conversation.
+  await tryExec(`CREATE TABLE IF NOT EXISTS request_recommendations (
+    id                VARCHAR(64)  NOT NULL PRIMARY KEY,
+    request_id        VARCHAR(64)  NOT NULL,
+    round             INT          NOT NULL,
+    requested_by      VARCHAR(64)  NOT NULL,
+    requested_at      BIGINT       NOT NULL,
+    recommendation    TEXT         NOT NULL,
+    resubmitted_at    BIGINT       NULL,
+    reply             TEXT         NULL,
+    document_replaced TINYINT(1)   NOT NULL DEFAULT 0,
+    INDEX idx_rr_request (request_id),
+    CONSTRAINT fk_rr_request FOREIGN KEY (request_id) REFERENCES requests(id) ON DELETE CASCADE
+  ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci`);
+
+  // "What's new": which feature videos each user has already been shown, so a
+  // video plays once per user however many devices they sign in from. The
+  // feature catalogue itself ships with the client; only the ids live here.
+  await tryExec(`CREATE TABLE IF NOT EXISTS feature_views (
+    user_id    VARCHAR(64) NOT NULL,
+    feature_id VARCHAR(64) NOT NULL,
+    seen_at    BIGINT      NOT NULL,
+    PRIMARY KEY (user_id, feature_id)
+  ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci`);
+
   // Saved workflow templates: a requestor's reusable routing (steps + signers).
   // Box placements are per-document, so only the ROUTE is stored; the requestor
   // attaches a document and places boxes each time they use it.
@@ -418,6 +513,286 @@ async function runSchema() {
     INDEX idx_notifications_user (user_id, read_at),
     INDEX idx_notifications_created (created_at)
   ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci`);
+
+  // Issues and improvement ideas reported from inside the app. The report is
+  // emailed the moment it arrives; this table is the record, so nothing is lost
+  // when an email bounces, and so the same person cannot flood the inbox — the
+  // route counts recent rows to decide that.
+  //
+  // The reporter's name, email and role are copied in rather than joined from
+  // users: a report should still read correctly after that account is renamed,
+  // deactivated or merged into another.
+  await tryExec(`CREATE TABLE IF NOT EXISTS issue_reports (
+    id             VARCHAR(64)   NOT NULL PRIMARY KEY,
+    org_id         VARCHAR(32)   DEFAULT NULL,
+    user_id        VARCHAR(64)   DEFAULT NULL,
+    reporter_name  VARCHAR(255)  DEFAULT NULL,
+    reporter_email VARCHAR(255)  DEFAULT NULL,
+    reporter_role  VARCHAR(32)   DEFAULT NULL,
+    category       VARCHAR(16)   NOT NULL DEFAULT 'issue',
+    message        TEXT          NOT NULL,
+    page           VARCHAR(255)  DEFAULT NULL,
+    user_agent     VARCHAR(500)  DEFAULT NULL,
+    created_at     BIGINT        NOT NULL,
+    emailed_to     VARCHAR(255)  DEFAULT NULL,
+    emailed        TINYINT(1)    NOT NULL DEFAULT 0,
+    INDEX idx_issue_reports_created (created_at),
+    INDEX idx_issue_reports_user (user_id, created_at)
+  ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci`);
+
+  // Personal folders for finished documents. Filing is PER PERSON: the same
+  // document appears in the requestor's list and in each signer's, and one
+  // person's tidying must not rearrange anyone else's screen — so placement
+  // lives in folder_items keyed by (user, request), not on the request.
+  //
+  // The primary key on folder_items is what makes "one folder per document"
+  // a rule the database keeps, not one the screen remembers to follow. The
+  // cascades do the housekeeping: delete a folder and its documents fall back
+  // into the main list; delete a document or a user and the placements go.
+  await tryExec(`CREATE TABLE IF NOT EXISTS folders (
+    id          VARCHAR(64)  NOT NULL PRIMARY KEY,
+    user_id     VARCHAR(64)  NOT NULL,
+    org_id      VARCHAR(32)  DEFAULT NULL,
+    name        VARCHAR(60)  NOT NULL,
+    created_at  BIGINT       NOT NULL,
+    UNIQUE KEY uq_folders_user_name (user_id, name),
+    INDEX idx_folders_user (user_id),
+    CONSTRAINT fk_folders_user FOREIGN KEY (user_id) REFERENCES users(id) ON DELETE CASCADE
+  ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci`);
+
+  await tryExec(`CREATE TABLE IF NOT EXISTS folder_items (
+    user_id     VARCHAR(64)  NOT NULL,
+    request_id  VARCHAR(64)  NOT NULL,
+    folder_id   VARCHAR(64)  NOT NULL,
+    added_at    BIGINT       NOT NULL,
+    PRIMARY KEY (user_id, request_id),
+    INDEX idx_folder_items_folder (folder_id),
+    CONSTRAINT fk_folder_items_user    FOREIGN KEY (user_id)    REFERENCES users(id)    ON DELETE CASCADE,
+    CONSTRAINT fk_folder_items_request FOREIGN KEY (request_id) REFERENCES requests(id) ON DELETE CASCADE,
+    CONSTRAINT fk_folder_items_folder  FOREIGN KEY (folder_id)  REFERENCES folders(id)  ON DELETE CASCADE
+  ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci`);
+
+  // --- executive-assistant document flow (HQHB) ------------------------------
+  // An assistant keeps boards of stages and moves documents through them. A
+  // stage may call for an executive's signature, in which case entering it
+  // raises an ordinary request (ea_documents.request_id). Every move is one
+  // ea_movements row; the dashboard's "how long did it sit where" is computed
+  // from those rows and nothing else. Everything is scoped to the owning
+  // assistant. See docs/superpowers/specs/2026-09-29-ea-document-flow-design.md.
+  await tryExec(`CREATE TABLE IF NOT EXISTS ea_boards (
+    id          VARCHAR(64)  NOT NULL PRIMARY KEY,
+    owner_id    VARCHAR(64)  NOT NULL,
+    org_id      VARCHAR(32)  DEFAULT NULL,
+    name        VARCHAR(60)  NOT NULL,
+    created_at  BIGINT       NOT NULL,
+    UNIQUE KEY uq_ea_board_name (owner_id, name),
+    INDEX idx_ea_boards_owner (owner_id),
+    CONSTRAINT fk_ea_boards_owner FOREIGN KEY (owner_id) REFERENCES users(id) ON DELETE CASCADE
+  ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci`);
+  await tryExec(`CREATE TABLE IF NOT EXISTS ea_stages (
+    id                  VARCHAR(64)  NOT NULL PRIMARY KEY,
+    board_id            VARCHAR(64)  NOT NULL,
+    name                VARCHAR(60)  NOT NULL,
+    position            INT          NOT NULL,
+    requires_signature  TINYINT(1)   NOT NULL DEFAULT 0,
+    signer_id           VARCHAR(64)  DEFAULT NULL,
+    created_at          BIGINT       NOT NULL,
+    UNIQUE KEY uq_ea_stage_name (board_id, name),
+    INDEX idx_ea_stages_board (board_id, position),
+    CONSTRAINT fk_ea_stages_board  FOREIGN KEY (board_id)  REFERENCES ea_boards(id) ON DELETE CASCADE,
+    CONSTRAINT fk_ea_stages_signer FOREIGN KEY (signer_id) REFERENCES users(id)     ON DELETE SET NULL
+  ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci`);
+  await tryExec(`CREATE TABLE IF NOT EXISTS ea_documents (
+    id                VARCHAR(64)   NOT NULL PRIMARY KEY,
+    board_id          VARCHAR(64)   NOT NULL,
+    stage_id          VARCHAR(64)   NOT NULL,
+    title             VARCHAR(120)  NOT NULL,
+    note              TEXT,
+    file_name         VARCHAR(255)  NOT NULL,
+    file_path         VARCHAR(255)  NOT NULL,
+    file_type         ENUM('pdf','xlsx') NOT NULL,
+    request_id        VARCHAR(64)   DEFAULT NULL,
+    created_by        VARCHAR(64)   NOT NULL,
+    created_at        BIGINT        NOT NULL,
+    entered_stage_at  BIGINT        NOT NULL,
+    completed_at      BIGINT        DEFAULT NULL,
+    INDEX idx_ea_documents_board (board_id, stage_id),
+    CONSTRAINT fk_ea_documents_board   FOREIGN KEY (board_id)   REFERENCES ea_boards(id) ON DELETE CASCADE,
+    CONSTRAINT fk_ea_documents_stage   FOREIGN KEY (stage_id)   REFERENCES ea_stages(id) ON DELETE RESTRICT,
+    CONSTRAINT fk_ea_documents_request FOREIGN KEY (request_id) REFERENCES requests(id)  ON DELETE SET NULL
+  ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci`);
+  await tryExec(`CREATE TABLE IF NOT EXISTS ea_movements (
+    id             VARCHAR(64)  NOT NULL PRIMARY KEY,
+    document_id    VARCHAR(64)  NOT NULL,
+    from_stage_id  VARCHAR(64)  DEFAULT NULL,
+    to_stage_id    VARCHAR(64)  NOT NULL,
+    moved_at       BIGINT       NOT NULL,
+    moved_by       VARCHAR(64)  NOT NULL,
+    request_id     VARCHAR(64)  DEFAULT NULL,
+    INDEX idx_ea_movements_doc (document_id, moved_at),
+    CONSTRAINT fk_ea_movements_doc FOREIGN KEY (document_id) REFERENCES ea_documents(id) ON DELETE CASCADE
+  ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci`);
+
+  // What a stage ASKS OF someone, rather than only whether it wants a signature.
+  //   plain      — a holding step; nobody is asked for anything
+  //   signature  — raises a request to signer_id, and the card cannot leave until signed
+  //   cc         — signer_id is shown the document FOR INFORMATION; they never sign
+  //                and the card is free to move on
+  //
+  // stage_kind is the single source of truth. requires_signature is kept beside
+  // it for one reason only: a server running the previous build during a deploy
+  // reads that column, and must not mistake a CC stage for a signature stage.
+  // It is written in exactly one place (signatureSettings in ea-flow.js) so the
+  // two cannot drift, and stage_kind wins wherever they ever disagreed.
+  await tryExec("ALTER TABLE ea_stages ADD COLUMN stage_kind ENUM('plain','signature','cc') NOT NULL DEFAULT 'plain'");
+  // Backfill once, for the stages that existed before kinds did. Guarded on
+  // 'plain' so a stage later changed by hand is never dragged back.
+  await tryExec("UPDATE ea_stages SET stage_kind = 'signature' WHERE requires_signature = 1 AND stage_kind = 'plain'");
+  // A fourth kind: a step whose whole job is to approve. Arriving there marks
+  // the paper Approved and records the moment — nobody is asked for anything,
+  // no request is raised, and nothing whatever is drawn onto the document.
+  // Widening the ENUM is a separate statement from creating it, so a database
+  // that already has the column gets the new value too.
+  await tryExec("ALTER TABLE ea_stages MODIFY COLUMN stage_kind ENUM('plain','signature','cc','approval') NOT NULL DEFAULT 'plain'");
+
+  // A fifth kind: read and sign off. The named person must open the document
+  // and say they have read it, and that is recorded against them by name — but
+  // nothing is drawn onto the paper and nothing is stamped on the card. It sits
+  // between CC (shown it, never asked) and approval (marks the paper Approved).
+  await tryExec("ALTER TABLE ea_stages MODIFY COLUMN stage_kind ENUM('plain','signature','cc','approval','review') NOT NULL DEFAULT 'plain'");
+
+  // Whether the person a stage names is emailed when a card arrives. On by
+  // default, because that is how every stage behaved before the switch existed
+  // — a new column must not silently stop existing boards notifying anyone.
+  await tryExec("ALTER TABLE ea_stages ADD COLUMN notify_holder TINYINT(1) NOT NULL DEFAULT 1");
+
+  // When the person a review or approval stage names said they had done it.
+  // NULL means still waiting. Lives on the notice because that is already the
+  // row that says "this person was asked about this document".
+  await tryExec("ALTER TABLE ea_cc_notices ADD COLUMN signed_off_at BIGINT DEFAULT NULL");
+
+  // The stages a card jumped straight over on its way here, as a JSON array of
+  // stage ids. A skipped stage is otherwise indistinguishable from one the card
+  // has not reached yet — both simply have no movement row — and the report
+  // needs to tell a deliberate skip from work still to come.
+  await tryExec("ALTER TABLE ea_movements ADD COLUMN skipped_stage_ids TEXT DEFAULT NULL");
+
+  // Signature boxes placed BEFORE the card reaches the stage that needs them,
+  // as { stageId: [box, …] }. An assistant preparing a paper that three people
+  // must sign wants to lay out all three boxes once, on one view of the page,
+  // and see them together — rather than being asked for one box at a time, days
+  // apart, with no sight of where the others went.
+  //
+  // A plan, not a promise: the stage still raises its own request in its own
+  // turn, and the boxes are simply already known by then.
+  await tryExec("ALTER TABLE ea_documents ADD COLUMN planned_boxes_json TEXT DEFAULT NULL");
+  // A card put on a board from "Files for Senior Executive Management": the
+  // employee's own request it tracks. That request still goes to the executive
+  // exactly as before; the card follows it (2026-10-31).
+  await tryExec("ALTER TABLE ea_documents ADD COLUMN source_request_id VARCHAR(64) DEFAULT NULL");
+  await tryExec("ALTER TABLE ea_documents ADD INDEX idx_ea_documents_source (source_request_id)");
+
+  // Nudging someone who has not opened a document they were copied on. Kept on
+  // the notice rather than in the `reminders` table, which hangs off a
+  // request_id — a CC notice deliberately has no request behind it.
+  await tryExec("ALTER TABLE ea_cc_notices ADD COLUMN reminded_at BIGINT DEFAULT NULL");
+  await tryExec("ALTER TABLE ea_cc_notices ADD COLUMN reminder_count INT NOT NULL DEFAULT 0");
+
+  // Where the ask came from. A CC STAGE copies everyone who passes through it;
+  // a one-off REVIEW is somebody deciding that this particular paper needs
+  // another pair of eyes. Same notice, same access, same reminders — but told
+  // apart, so "did the CC stage work" is not quietly inflated by one-off sends.
+  await tryExec("ALTER TABLE ea_cc_notices ADD COLUMN source ENUM('stage','adhoc') NOT NULL DEFAULT 'stage'");
+  // A one-off review belongs to the DOCUMENT, not to whichever stage it
+  // happened to be sitting on, so it survives the card moving on. Hence a
+  // nullable stage_id. MySQL treats NULLs as distinct in a unique key, so the
+  // ON DUPLICATE KEY refresh no longer catches a repeated ad-hoc send to the
+  // same person — that is deduplicated in code instead, in sendForReview.
+  await tryExec("ALTER TABLE ea_cc_notices MODIFY COLUMN stage_id VARCHAR(64) NULL");
+
+  // Who a CC stage copies. A list, not a column: a paper is routinely shown to
+  // several people at once, and signer_id can only ever hold one. It stays the
+  // single SIGNER of a signature stage, which really is one person — a request
+  // has one signer — so the two are deliberately not the same field.
+  await tryExec(`CREATE TABLE IF NOT EXISTS ea_stage_cc (
+    stage_id  VARCHAR(64) NOT NULL,
+    user_id   VARCHAR(64) NOT NULL,
+    PRIMARY KEY (stage_id, user_id),
+    INDEX idx_ea_stage_cc_user (user_id),
+    CONSTRAINT fk_ea_stage_cc_stage FOREIGN KEY (stage_id) REFERENCES ea_stages(id) ON DELETE CASCADE,
+    CONSTRAINT fk_ea_stage_cc_user  FOREIGN KEY (user_id)  REFERENCES users(id)     ON DELETE CASCADE
+  ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci`);
+  // CC stages made while a stage could only name one person keep that person.
+  await tryExec(`INSERT IGNORE INTO ea_stage_cc (stage_id, user_id)
+    SELECT id, signer_id FROM ea_stages WHERE stage_kind = 'cc' AND signer_id IS NOT NULL`);
+
+  // A CC stage tells someone to LOOK at a document. They are not a signer, so
+  // there is no request to hang this on: notified_at is when they were told,
+  // viewed_at when they actually opened it — which is the only thing that makes
+  // "for information" reportable rather than hopeful. One row per PERSON per
+  // stage, so a document copied to five people is five separate answers to
+  // "did they read it".
+  await tryExec(`CREATE TABLE IF NOT EXISTS ea_cc_notices (
+    id           VARCHAR(64)  NOT NULL PRIMARY KEY,
+    document_id  VARCHAR(64)  NOT NULL,
+    stage_id     VARCHAR(64)  NOT NULL,
+    user_id      VARCHAR(64)  NOT NULL,
+    notified_at  BIGINT       NOT NULL,
+    viewed_at    BIGINT       DEFAULT NULL,
+    UNIQUE KEY uq_ea_cc (document_id, stage_id, user_id),
+    INDEX idx_ea_cc_user (user_id, notified_at),
+    CONSTRAINT fk_ea_cc_doc   FOREIGN KEY (document_id) REFERENCES ea_documents(id) ON DELETE CASCADE,
+    CONSTRAINT fk_ea_cc_stage FOREIGN KEY (stage_id)    REFERENCES ea_stages(id)    ON DELETE CASCADE,
+    CONSTRAINT fk_ea_cc_user  FOREIGN KEY (user_id)     REFERENCES users(id)        ON DELETE CASCADE
+  ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci`);
+
+  // "Tell Executive Management when a document reaches this stage" (owner,
+  // 2026-11-24). Any stage kind may carry it — the assistant typically sets it
+  // on the LAST stage, so arriving there tells the chosen executives that the
+  // document is complete. A switch plus a list, like a CC stage's readers, but
+  // separate from them: it says "this is finished", not "please read this".
+  await tryExec("ALTER TABLE ea_stages ADD COLUMN notify_management TINYINT(1) NOT NULL DEFAULT 0");
+  await tryExec(`CREATE TABLE IF NOT EXISTS ea_stage_management (
+    stage_id  VARCHAR(64) NOT NULL,
+    user_id   VARCHAR(64) NOT NULL,
+    PRIMARY KEY (stage_id, user_id),
+    INDEX idx_ea_stage_mgmt_user (user_id),
+    CONSTRAINT fk_ea_stage_mgmt_stage FOREIGN KEY (stage_id) REFERENCES ea_stages(id) ON DELETE CASCADE,
+    CONSTRAINT fk_ea_stage_mgmt_user  FOREIGN KEY (user_id)  REFERENCES users(id)     ON DELETE CASCADE
+  ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci`);
+  // The executive told is given a notice like any reader — it is what puts the
+  // document in their "For your information" list and lets them open it — told
+  // apart by its source so CC and review figures are not inflated by it. Its own
+  // statement: widening an ENUM is a MODIFY, and the ADD earlier is a no-op on a
+  // box that already has the column.
+  await tryExec("ALTER TABLE ea_cc_notices MODIFY COLUMN source ENUM('stage','adhoc','completion') NOT NULL DEFAULT 'stage'");
+
+  // "This paper was approved here, at this moment." A record the assistant
+  // makes, not a signature: the approval itself may have happened in a meeting,
+  // on paper or over the phone, and the board is where it gets written down.
+  //
+  // One row per (document, stage), so a card carries its whole approval trail
+  // as it travels — the next stage can see that the one before approved it, and
+  // when. Approving a stage the card has come back to refreshes that stage's
+  // own stamp rather than adding a second one.
+  await tryExec(`CREATE TABLE IF NOT EXISTS ea_approvals (
+    id           VARCHAR(64)  NOT NULL PRIMARY KEY,
+    document_id  VARCHAR(64)  NOT NULL,
+    stage_id     VARCHAR(64)  NOT NULL,
+    approved_at  BIGINT       NOT NULL,
+    approved_by  VARCHAR(64)  NOT NULL,
+    UNIQUE KEY uq_ea_approval (document_id, stage_id),
+    INDEX idx_ea_approval_doc (document_id, approved_at),
+    CONSTRAINT fk_ea_appr_doc   FOREIGN KEY (document_id) REFERENCES ea_documents(id) ON DELETE CASCADE,
+    CONSTRAINT fk_ea_appr_stage FOREIGN KEY (stage_id)    REFERENCES ea_stages(id)    ON DELETE CASCADE,
+    CONSTRAINT fk_ea_appr_user  FOREIGN KEY (approved_by) REFERENCES users(id)        ON DELETE CASCADE
+  ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci`);
+
+  // Screenshots and screen recordings attached to a report. A JSON list rather
+  // than a table of its own: they are only ever read with their report, never
+  // queried across reports, and a report without its attachments is not a thing
+  // we ever want. Each entry is { stored, name, type, size }.
+  await tryExec("ALTER TABLE issue_reports ADD COLUMN attachments_json TEXT DEFAULT NULL");
 
   // --- oneAccess identity reconciliation ------------------------------------
   // A person can end up with a local @hqhb.in account AND a separate oneAccess
@@ -524,6 +899,67 @@ async function runSchema() {
   // executive as approver (their name/signature is on the document) AND the real
   // actor here, for the audit trail. Nullable → normal approvals leave it NULL.
   await tryExec(`ALTER TABLE requests ADD COLUMN acted_by_assistant_id VARCHAR(64) DEFAULT NULL`);
+  // HQHB: when the everyone on a multi-signer route was told it is fully signed
+  // (workflowComplete.js). Claimed atomically, so the email goes out once.
+  await tryExec(`ALTER TABLE requests ADD COLUMN route_notified_at BIGINT DEFAULT NULL`);
+
+  // --- Sign Numbers (HQHB, 2026-10-31) — signRegister.js ---------------------
+  // Every signature gets its own number (SF-2026-000123), printed as a small
+  // tag under it. The register is the record an administrator looks a number up
+  // in — and since the audit page was removed, the ONLY one. `signer_ref` is the step
+  // signer's id, or 'single' for a team request's one approver — unique per
+  // request, so a rebuilt document reuses the numbers it already has.
+  // A per-deployment secret, generated once and kept. It is what makes a sign
+  // number impossible to invent: the check code stamped beside the number is
+  // derived from it, so anyone can VERIFY a number but nobody outside this box
+  // can MINT one. Kept in the database rather than an env var so it survives a
+  // deploy and needs nothing set by hand on three separate boxes.
+  await tryExec(`CREATE TABLE IF NOT EXISTS app_secrets (
+    name       VARCHAR(64)  NOT NULL PRIMARY KEY,
+    value      VARCHAR(128) NOT NULL,
+    created_at BIGINT       NOT NULL
+  ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci`);
+
+  // The check code as issued, stored so verification never has to recompute it
+  // and so a secret rotation cannot silently invalidate every stamped document.
+  await tryExec("ALTER TABLE sign_register ADD COLUMN check_code VARCHAR(8) DEFAULT NULL");
+
+  await tryExec(`CREATE TABLE IF NOT EXISTS sign_register (
+    sign_no               VARCHAR(24)  NOT NULL PRIMARY KEY,
+    year                  INT          NOT NULL,
+    seq                   INT          NOT NULL,
+    request_id            VARCHAR(64)  NOT NULL,
+    signer_ref            VARCHAR(64)  NOT NULL,
+    signer_id             VARCHAR(64)  NOT NULL,
+    signer_name           VARCHAR(255) DEFAULT NULL,
+    acted_by_assistant_id VARCHAR(64)  DEFAULT NULL,
+    acted_by_name         VARCHAR(255) DEFAULT NULL,
+    step_order            INT          DEFAULT NULL,
+    signed_at             BIGINT       NOT NULL,
+    ip                    VARCHAR(64)  DEFAULT NULL,
+    user_agent            VARCHAR(255) DEFAULT NULL,
+    doc_sha256            CHAR(64)     DEFAULT NULL,
+    source                VARCHAR(16)  NOT NULL DEFAULT 'live',
+    created_at            BIGINT       NOT NULL,
+    UNIQUE KEY uq_sign_register_ref (request_id, signer_ref),
+    UNIQUE KEY uq_sign_register_seq (year, seq),
+    INDEX idx_sign_register_signer (signer_id, signed_at),
+    INDEX idx_sign_register_signed (signed_at)
+  ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci`);
+  // What was signed, kept on the row itself: a register entry must still say
+  // which document it was after that document is deleted.
+  await tryExec("ALTER TABLE sign_register ADD COLUMN document_name VARCHAR(255) DEFAULT NULL");
+  await tryExec("ALTER TABLE sign_register ADD COLUMN requested_by_name VARCHAR(255) DEFAULT NULL");
+  await tryExec("ALTER TABLE sign_register ADD COLUMN confidential TINYINT(1) NOT NULL DEFAULT 0");
+  // The fingerprint of the document as it was BEFORE anyone signed it, beside
+  // doc_sha256 (the file that signature produced). It used to be printed on the
+  // audit page; that page is gone (owner, 2026-11-02), and the register is now
+  // the only place this is kept — so it is kept here rather than lost.
+  await tryExec("ALTER TABLE sign_register ADD COLUMN original_sha256 CHAR(64) DEFAULT NULL");
+  await tryExec(`CREATE TABLE IF NOT EXISTS sign_counters (
+    year     INT NOT NULL PRIMARY KEY,
+    last_seq INT NOT NULL
+  ) ENGINE=InnoDB`);
   // Granular per-link rights the executive grants their assistant. Defaults keep
   // prior behavior: viewing on, everything else opt-in.
   await tryExec(`ALTER TABLE executive_assistants ADD COLUMN can_view TINYINT(1) NOT NULL DEFAULT 1`);
@@ -605,6 +1041,27 @@ async function runSchema() {
 
   // DISABLED: expense feature commented out — description column migration
   // await tryExec(`ALTER TABLE expenses ADD COLUMN description VARCHAR(500) DEFAULT NULL`);
+
+  // HRMS connection (routes/hrms-connect.js): one row per document HRMS sent
+  // for signature. The request itself is an ordinary direct request; this row
+  // is what makes it HRMS's — the only documents HRMS may read back — and holds
+  // where to send the signer afterwards.
+  await tryExec(`CREATE TABLE IF NOT EXISTS hrms_documents (
+    id              VARCHAR(64)   NOT NULL PRIMARY KEY,
+    request_id      VARCHAR(64)   NOT NULL,
+    reference       VARCHAR(191)  NOT NULL,
+    signer_user_id  VARCHAR(64)   NOT NULL,
+    title           VARCHAR(255)  NOT NULL,
+    committee       VARCHAR(255)  DEFAULT NULL,
+    stage           VARCHAR(120)  DEFAULT NULL,
+    return_url      VARCHAR(1000) NOT NULL,
+    hrms_url        VARCHAR(1000) DEFAULT NULL,
+    created_at      BIGINT        NOT NULL,
+    UNIQUE KEY uq_hrms_request (request_id),
+    INDEX idx_hrms_reference (reference),
+    INDEX idx_hrms_signer (signer_user_id, created_at),
+    CONSTRAINT fk_hrms_request FOREIGN KEY (request_id) REFERENCES requests(id) ON DELETE CASCADE
+  ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci`);
 
   // One-time, idempotent: redact plaintext passwords already sitting in the Email
   // log from before we started masking welcome / reset email bodies. Safe to run
@@ -705,6 +1162,16 @@ function shapeOrganisation(r) {
 export async function hydrateUser(row) {
   if (!row) return null;
   const [auth] = await pool.execute("SELECT team_id FROM signing_authority WHERE user_id = ?", [row.id]);
+  const authTeams = auth.map(r => r.team_id);
+  // WAQF "Send for Shz Saab Approval": the HOD dashboard is shown to whoever is on
+  // the team named "HOD" in this user's organisation — an approver on it, or a
+  // member of it. No dedicated role; membership of that team IS being the HOD.
+  const [hodRows] = await pool.execute(
+    "SELECT id FROM teams WHERE org_id = ? AND LOWER(name) = 'hod' LIMIT 1",
+    [row.org_id || "hqhb"]
+  );
+  const hodTeamId = hodRows[0]?.id || null;
+  const isHod = !!hodTeamId && (authTeams.includes(hodTeamId) || row.team_id === hodTeamId);
   return {
     id: row.id,
     email: row.email,
@@ -735,23 +1202,25 @@ export async function hydrateUser(row) {
     darkModeVariant: row.dark_mode_variant || "invert",
     hasSignature: !!row.signature_path,
     signatureAspect: row.signature_aspect != null ? Number(row.signature_aspect) : null,
-    // Appointed teams PLUS the user's own department. Belonging to a department
-    // confers the right to sign for it (see maySignForTeam on the server), and
-    // this list is what the client uses to decide whose turn it is — so leaving
-    // the home department out would show a member work the server would then
-    // let them sign, or hide it entirely. The two rules have to agree.
-    signingAuthorityTeams: [...new Set(
-      [...auth.map(r => r.team_id), ...(row.team_id ? [row.team_id] : [])]
-    )],
-    // Appointments alone, without the home department folded in. Only an
-    // appointment can be revoked — membership ends by moving the person out of
-    // the department — so the Teams screen needs to tell the two apart to know
-    // whether to offer a revoke at all.
-    appointedTeams: auth.map(r => r.team_id),
-    // Plaintext most-recent temp password — only meaningful right after reset
-    // / invite / forgot-password. Falls back to null otherwise.
+    signingAuthorityTeams: authTeams,
+    // WAQF HOD tracking board: true when this user sits on the "HOD" team.
+    isHod,
+    hodTeamId,
+    // No temp password here: this shape goes to the user themselves (/me, login,
+    // settings), where it showed in the browser's network tab. The IT Admin's
+    // user screen gets it from hydrateUserForAdmin below.
+  };
+}
+
+// The admin's view of an account: everything above plus the plaintext
+// most-recent temp password (reset / invite / forgot-password; null otherwise),
+// which IT Admin is meant to see. Only admin-only routes may send this.
+export async function hydrateUserForAdmin(row) {
+  if (!row) return null;
+  return {
+    ...(await hydrateUser(row)),
     lastTempPassword: row.last_temp_password || null,
-    lastTempPasswordAt: row.last_temp_password_at != null ? Number(row.last_temp_password_at) : null
+    lastTempPasswordAt: row.last_temp_password_at != null ? Number(row.last_temp_password_at) : null,
   };
 }
 
@@ -764,6 +1233,13 @@ function parseJsonArr(json) {
 
 export async function hydrateRequest(row) {
   if (!row) return null;
+  // Rounds of "please change this" (HQHB). Empty everywhere else.
+  const [recs] = await pool.execute(
+    `SELECT r.*, u.name AS requested_by_name FROM request_recommendations r
+       LEFT JOIN users u ON u.id = r.requested_by
+      WHERE r.request_id = ? ORDER BY r.round ASC`,
+    [row.id]
+  );
   const [rems] = await pool.execute(
     "SELECT sent_at FROM reminders WHERE request_id = ? ORDER BY sent_at ASC",
     [row.id]
@@ -845,9 +1321,28 @@ export async function hydrateRequest(row) {
     hasSignedFile: !!row.signed_file_path && !/\.json$/i.test(row.signed_file_path),
     reminders: rems.map(r => Number(r.sent_at)),
     requestType: row.request_type || "general",
+    // Retention (HQHB): when the files go, and whether they already have.
+    retentionDays: row.retention_days ? Number(row.retention_days) : null,
+    expiresAt: (() => {
+      const decided = Number(row.finalized_at || row.rejected_at || row.withdrawn_at || 0);
+      return row.retention_days && decided && ["approved", "rejected", "withdrawn"].includes(row.status)
+        ? decided + Number(row.retention_days) * 86400000 : null;
+    })(),
+    filesPurgedAt: row.files_purged_at ? Number(row.files_purged_at) : null,
     confidential: !!row.confidential,
     instantApproval: !!row.instant_approval,
     currentStep: Number(row.current_step || 0),
-    workflow: stepsHydrated
+    workflow: stepsHydrated,
+    recommendations: recs.map(r => ({
+      id: r.id,
+      round: Number(r.round),
+      requestedBy: r.requested_by,
+      requestedByName: r.requested_by_name || null,
+      requestedAt: Number(r.requested_at),
+      recommendation: r.recommendation,
+      resubmittedAt: r.resubmitted_at ? Number(r.resubmitted_at) : null,
+      reply: r.reply || "",
+      documentReplaced: !!Number(r.document_replaced),
+    }))
   };
 }

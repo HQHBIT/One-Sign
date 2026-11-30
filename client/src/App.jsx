@@ -5,14 +5,14 @@ import {
   FilePlus, AlertCircle, Plus, X, Check, ArrowRight, ArrowLeft, Building2,
   RefreshCw, Send, Inbox, Archive, ChevronRight, ChevronDown, ChevronUp, Undo2, Trash2,
   FileSpreadsheet, Stamp, History, Zap, GitBranch, Eye as EyeIcon, EyeOff, Printer,
-  KeyRound, Wallet, Pencil, RotateCcw, GitMerge, ScanFace, Mic, Square, Calendar, Lock, Moon
+  KeyRound, Wallet, Pencil, RotateCcw, GitMerge, ScanFace, Mic, Square, Calendar, Lock, Moon, Paperclip, MessageSquare, Hourglass, Flag, Fingerprint
 } from "lucide-react";
 import { api } from "./api.js";
 import {
   ROLES, ROLE_LABELS, STATUS, STATUS_LABELS,
   APPROVAL_WINDOW_MS, REMINDER_COOLDOWN_MS,
   COLORS, STEP_COLORS, REQUEST_TYPES, requestTypeLabel, requestTypeColor,
-  MAX_UPLOAD_MB, MAX_UPLOAD_BYTES
+  fileTooLarge, UPLOAD_LIMIT_TEXT, retentionLabel
 } from "./lib/constants.js";
 import { uid, fmt, fmtShort, greetName } from "./lib/format.js";
 import { isMyTurn, iSignedInWorkflow, nextPendingSigner } from "./lib/turn.js";
@@ -41,14 +41,19 @@ import { DelegationSettings } from "./components/DelegationSettings.jsx";
 import { RoleChangeModal } from "./components/RoleChangeModal.jsx";
 import { EmailApproveScreen } from "./components/EmailApproveScreen.jsx";
 import { ExecutiveAssistantView } from "./views/ExecutiveAssistantView.jsx";
+import { AdminSignRegister } from "./views/AdminSignRegister.jsx";
 import { checkForUpdate, updateAvailable } from "./lib/autoUpdate.js";
 import { SIGNATURE_HEIGHTS_MM, DATE_HEIGHT_MM, DATE_ASPECT, DEFAULT_SIGNATURE_ASPECT, getPreset } from "./lib/boxSize.js";
 import { LoginScreen } from "./components/LoginScreen.jsx";
 import { OrgUnavailable } from "./components/OrgUnavailable.jsx";
+import { VerifySignature, isVerifyUrl } from "./components/VerifySignature.jsx";
 import { SignatureImage } from "./components/SignatureImage.jsx";
 import { DownloadBtn } from "./components/DownloadBtn.jsx";
 import { PrintBtn } from "./components/PrintBtn.jsx";
 import { RequestRow } from "./components/RequestRow.jsx";
+import { FolderedList } from "./components/FolderedList.jsx";
+import { useListSearch, ListSearchBar, NoMatches } from "./components/ListSearch.jsx";
+import { usePagination, Pager } from "./components/Pager.jsx";
 import { HelpGuide } from "./components/HelpGuide.jsx";
 import { useInstall, InstallBanner, IosInstallSheet } from "./components/InstallPrompt.jsx";
 import { WorkflowSummary } from "./components/WorkflowSummary.jsx";
@@ -57,7 +62,18 @@ import { ChangePasswordModal } from "./components/ChangePasswordModal.jsx";
 import { PasswordResetModal } from "./components/PasswordResetModal.jsx";
 
 // Forms — multi-step wizards and the big create flow
-import { NewRequest, teamSigners, ord } from "./forms/NewRequest.jsx";
+import { NewRequest, teamSigners, ord, approverCount, memberCount } from "./forms/NewRequest.jsx";
+import { ReviseRequest } from "./forms/ReviseRequest.jsx";
+import { RecommendationHistory } from "./components/RecommendationHistory.jsx";
+import { setDeploymentOrg, isHqhbBox } from "./lib/deployment.js";
+import { FileDrop, asInputEvent, guardWindowFileDrops } from "./components/FileDrop.jsx";
+import { WhatsNewOnSignIn, WhatsNewLibrary } from "./components/WhatsNew.jsx";
+import { useHrmsDocuments, hrmsTiles, HrmsDocumentsList } from "./components/HrmsDocuments.jsx";
+import { rememberHrmsReturn, returnToHrmsIfDue, isHrmsContext, isHrmsReturnDue } from "./lib/hrmsReturn.js";
+import { HrmsSigningBanner } from "./components/HrmsSigningBanner.jsx";
+
+// A file dropped outside an upload area must not replace the app with the PDF.
+guardWindowFileDrops();
 import { OnboardUserWizard } from "./forms/OnboardUserWizard.jsx";
 
 // Lazy-loaded viewer module — pulls in pdfjs-dist (~600 kB) + xlsx (~250 kB)
@@ -126,8 +142,12 @@ export default function App() {
   const [emailApproveToken, setEmailApproveToken] = useState(EMAIL_APPROVE_TOKEN);
 
   const notify = useCallback((msg, kind = "info") => {
+    // An expired session is announced once, by onAuthExpired below; callers that
+    // catch the same 401 and pass its message on would otherwise stack copies.
+    if (msg === "Session expired") return;
     const id = uid("t");
-    setToasts(t => [...t, { msg, kind, id }]);
+    // The same message already on screen is not shown twice.
+    setToasts(t => (t.some(x => x.msg === msg && x.kind === kind) ? t : [...t, { msg, kind, id }]));
     setTimeout(() => setToasts(t => t.filter(x => x.id !== id)), 3800);
   }, []);
 
@@ -163,6 +183,7 @@ export default function App() {
         const params = new URLSearchParams(window.location.search);
         const deepReq = params.get("request");
         if (deepReq) localStorage.setItem("sf_deeplink", deepReq);
+        rememberHrmsReturn(params); // ?from=hrms: go back to HRMS once signed
         const ssoToken = params.get("token");
         if (ssoToken) {
           try {
@@ -174,6 +195,7 @@ export default function App() {
         }
         if (deepReq || ssoToken) {
           params.delete("request");
+          params.delete("from");
           params.delete("token");
           const clean = window.location.pathname + (params.toString() ? "?" + params.toString() : "");
           window.history.replaceState({}, "", clean);
@@ -285,11 +307,20 @@ export default function App() {
   // This is only which door to show. The server independently refuses an
   // account that belongs to another organisation, so a tampered value cannot
   // get a WAQF user into HQHB's space.
+  // Read once: the address does not change under the app.
+  const [verifying] = useState(() => isVerifyUrl());
   const [orgId, setOrgId] = useState(undefined);
   useEffect(() => {
     let alive = true;
     api.authConfig()
-      .then(cfg => { if (alive) setOrgId(cfg?.org?.id || null); })
+      .then(cfg => {
+        if (!alive) return;
+        setDeploymentOrg(cfg?.org?.id);
+        setOrgId(cfg?.org?.id || null);
+        // The browser tab names this site's organisation — "HQHB · SignFlow" or
+        // "WAQF · SignFlow" — rather than a fixed label (it used to say "UAT").
+        if (cfg?.org?.id) document.title = `${String(cfg.org.id).toUpperCase()} · SignFlow`;
+      })
       .catch(() => { if (alive) setOrgId(null); });
     return () => { alive = false; };
   }, []);
@@ -340,9 +371,10 @@ export default function App() {
     try { await api.remindRequest(id); notify("Reminder sent", "success"); await refresh(user); }
     catch (e) { notify(e.message, "error"); }
   };
-  const approveRequest = async (id, instant, signatureId = null) => {
+  const approveRequest = async (id, instant, signatureId = null, addDate = false) => {
     try {
-      await api.approveRequest(id, instant, signatureId);
+      await api.approveRequest(id, instant, signatureId, addDate);
+      if (await returnToHrmsIfDue(id)) return;
       notify(instant ? "Approved!" : "Approved! You have 1 hour to change your mind.", "success");
       await refresh(user);
     }
@@ -393,6 +425,9 @@ export default function App() {
     if (r) setDeepLinkReq(r);
     else notify("That document isn't available on your account.", "info");
   };
+  // Open one request by id from anywhere (the HRMS tab), in the same drawer a
+  // notification or deep link uses.
+  const openRequestById = (id) => openNotification({ read: true, requestId: id });
   const markAllNotifsRead = () => {
     api.markNotificationsRead().catch(() => {});
     setNotifs(prev => ({ unread: 0, notifications: prev.notifications.map(x => ({ ...x, read: true })) }));
@@ -408,8 +443,16 @@ export default function App() {
   };
 
   const rejectRequest = async (id, reason, voice) => {
-    try { await api.rejectRequest(id, reason, voice); notify("Request rejected", "success"); await refresh(user); }
+    try { await api.rejectRequest(id, reason, voice); if (await returnToHrmsIfDue(id)) return; notify("Request rejected", "success"); await refresh(user); }
     catch (e) { notify(e.message, "error"); }
+  };
+  // HQHB: send the request back to the requestor with what to change. Resolves
+  // true on success so the drawer closes only then.
+  const recommendChanges = async (id, text) => {
+    // HRMS reads a recommendation as a rejection (it cannot revise), so an HRMS
+    // signer goes back to HRMS here too.
+    try { await api.recommendChanges(id, text); if (await returnToHrmsIfDue(id)) return true; notify("Sent back to the requestor for changes", "success"); await refresh(user); return true; }
+    catch (e) { notify(e.message, "error"); return false; }
   };
   const undoApproval = async id => {
     try { await api.withdrawRequest(id); notify("Approval withdrawn", "success"); await refresh(user); }
@@ -460,18 +503,23 @@ export default function App() {
         // Straight to this deployment's sign-in — no organisation picker, because
         // the address already determines the organisation. Render nothing while
         // the answer is in flight, so the form does not flash the wrong door.
-        orgId === undefined
-          ? null
-          : orgId
-            ? <LoginScreen login={login} onSession={completeSession} org={orgId} />
-            : <OrgUnavailable />
+        // Checking a signature needs no account and must not wait on the
+        // organisation lookup: whoever received the document is the person
+        // most likely to be checking it, and they have neither.
+        verifying
+          ? <VerifySignature />
+          : orgId === undefined
+            ? null
+            : orgId
+              ? <LoginScreen login={login} onSession={completeSession} org={orgId} />
+              : <OrgUnavailable />
       ) : user.needsWorkEmail ? (
         <WorkEmailCapture user={user} notify={notify} onDone={setUser} />
       ) : (
         <Shell
-          user={user}
+          user={user} orgId={orgId}
           users={users} teams={teams} requests={requests} emails={emails}
-          notifs={notifs} onOpenNotification={openNotification}
+          notifs={notifs} onOpenNotification={openNotification} openRequest={openRequestById}
           onMarkAllNotifsRead={markAllNotifsRead} onToggleEmailNotifs={toggleEmailNotifications}
           logout={logout}
           setSignature={setMySignature}
@@ -480,7 +528,7 @@ export default function App() {
           addRequest={createRequest}
           sendReminder={sendReminder}
           cancelRequest={cancelRequest}
-          approveRequest={approveRequest} rejectRequest={rejectRequest}
+          approveRequest={approveRequest} rejectRequest={rejectRequest} recommendChanges={recommendChanges}
           undoApproval={undoApproval} forceFinalize={forceFinalize}
           notify={notify}
           refresh={() => refresh(user)}
@@ -488,9 +536,12 @@ export default function App() {
         />
       )}
       {user && deepLinkReq && (
-        canActOnRequest(deepLinkReq, user)
+        deepLinkReq.status === "changes_requested" && deepLinkReq.requestorId === user.id
+          ? <ReviseRequest req={deepLinkReq} users={users} markers={buildWorkflowMarkers(deepLinkReq, teams)}
+              onClose={() => setDeepLinkReq(null)} onDone={() => refresh(user)} notify={notify} />
+          : canActOnRequest(deepLinkReq, user)
           ? <ApproveDrawer req={deepLinkReq} user={user} users={users} teams={teams}
-              approveRequest={approveRequest} rejectRequest={rejectRequest} undoApproval={undoApproval}
+              approveRequest={approveRequest} rejectRequest={rejectRequest} recommendChanges={recommendChanges} undoApproval={undoApproval}
               onClose={() => setDeepLinkReq(null)} notify={notify} />
           : <PreviewDrawer user={user} req={deepLinkReq} users={users} teams={teams} onClose={() => setDeepLinkReq(null)} />
       )}
@@ -639,6 +690,9 @@ function Shell(props) {
   const [changingPwd, setChangingPwd] = useState(false);
   const [bioOpen, setBioOpen] = useState(false);
   const [helpOpen, setHelpOpen] = useState(false);
+  // What's new: the library (profile menu), and whether sign-in videos are playing.
+  const [whatsNewOpen, setWhatsNewOpen] = useState(false);
+  const [whatsNewPlaying, setWhatsNewPlaying] = useState(false);
   const [delegationOpen, setDelegationOpen] = useState(false);
   // PWA install ("Add to Home Screen"). On iOS there's no programmatic prompt,
   // so tapping install opens a short instructions sheet instead.
@@ -694,12 +748,13 @@ function Shell(props) {
         onDelegation={(user.role === "executive" || user.role === "admin") ? () => setDelegationOpen(true) : null}
         onHome={() => setHomeKey(k => k + 1)}
         onInstall={install.supported ? handleInstall : null}
-        onHelp={() => setHelpOpen(true)} />
+        onHelp={() => setHelpOpen(true)}
+        onWhatsNew={() => setWhatsNewOpen(true)} />
       <main className="max-w-7xl mx-auto px-4 sm:px-6 md:px-10 py-6 sm:py-8">
         <InstallBanner install={install} onInstall={handleInstall} />
         {user.role === "requestor" && <RequestorView key={homeKey} {...props} />}
         {(user.role === "approver" || user.role === "executive") && <ApproverView key={homeKey} {...props} />}
-        {user.role === "executive_assistant" && <ExecutiveAssistantView key={homeKey} PersonalView={RequestorView} {...props} />}
+        {user.role === "executive_assistant" && <ExecutiveAssistantView key={homeKey} PersonalView={RequestorView} ReviewDrawer={ApproveDrawer} {...props} />}
         {user.role === "admin" && <AdminView key={homeKey} {...props} />}
       </main>
       {needsSig && (
@@ -730,8 +785,12 @@ function Shell(props) {
       )}
       {bioOpen && <BiometricModal user={user} notify={notify} onClose={() => setBioOpen(false)} />}
       {delegationOpen && <DelegationSettings user={user} notify={notify} onClose={() => setDelegationOpen(false)} />}
-      <BiometricPrompt notify={notify} hold={needsSig} />
+      {/* Sign-in order: the mandatory signature first, then any new-feature
+          videos, then the Face ID offer. */}
+      <WhatsNewOnSignIn user={user} hold={needsSig} onActive={setWhatsNewPlaying} />
+      <BiometricPrompt notify={notify} hold={needsSig || whatsNewPlaying} />
       {helpOpen && <HelpGuide onClose={() => setHelpOpen(false)} />}
+      {whatsNewOpen && <WhatsNewLibrary user={user} onClose={() => setWhatsNewOpen(false)} />}
       {iosSheet && <IosInstallSheet onClose={() => setIosSheet(false)} />}
     </>
   );
@@ -763,7 +822,8 @@ function SelfSignDoc({ user, notify, back }) {
     const f = e.target.files?.[0]; if (!f) return;
     const ext = (f.name.split(".").pop() || "").toLowerCase();
     if (!["pdf", "xlsx", "xls"].includes(ext)) { notify("Only PDF or Excel files supported", "error"); return; }
-    if (f.size > MAX_UPLOAD_BYTES) { notify(`File must be under ${MAX_UPLOAD_MB} MB`, "error"); return; }
+    const tooBig = fileTooLarge(f);
+    if (tooBig) { notify(tooBig, "error"); return; }
     const kind = ext === "pdf" ? "pdf" : "xlsx";
     const reader = new FileReader();
     reader.onload = () => {
@@ -820,12 +880,13 @@ function SelfSignDoc({ user, notify, back }) {
       </p>
 
       {!file ? (
-        <label className="card mt-6 p-10 flex flex-col items-center justify-center gap-3 cursor-pointer tile-hover" style={{ border: "2px dashed var(--c-ink-18)" }}>
+        <FileDrop multiple={false} onFiles={fs => handleFile(asInputEvent(fs))}
+          className="card mt-6 p-10 flex flex-col items-center justify-center gap-3 cursor-pointer tile-hover" style={{ border: "2px dashed var(--c-ink-18)" }}>
           <Upload size={22} className="opacity-50" />
-          <div className="text-sm font-medium">Click to upload a PDF or Excel file</div>
-          <div className="text-xs opacity-50">PDF · XLSX — up to {MAX_UPLOAD_MB} MB</div>
+          <div className="text-sm font-medium">Click to upload a PDF or Excel file — or drag it here</div>
+          <div className="text-xs opacity-50">{UPLOAD_LIMIT_TEXT}</div>
           <input type="file" accept=".pdf,.xlsx,.xls" className="hidden" onChange={handleFile} />
-        </label>
+        </FileDrop>
       ) : (
         <>
           <div className="flex flex-wrap items-center gap-2 mt-5 mb-3 text-xs">
@@ -958,9 +1019,9 @@ function MyWorkflows({ teams, notify, back, onUse }) {
                 </div>
                 {team && (
                   <>
-                    {!(team.approvers || []).length && (team.members || []).length > 0 && (
+                    {approverCount(team) === 0 && memberCount(team) > 0 && (
                       <div className="text-[10px] mb-2 px-2 py-1 rounded inline-block" style={{ backgroundColor: "rgba(184,137,74,.12)", color: "var(--c-sand)" }}>
-                        No approver designated — choosing from {team.name}'s {(team.members || []).length} member(s).
+                        No approver designated — choosing from {team.name}'s {memberCount(team)} member(s).
                       </div>
                     )}
                     <div className="text-[10px] tracking-widest uppercase opacity-50 mb-1.5">Signing order</div>
@@ -1079,6 +1140,8 @@ function RequestorView(props) {
   const [presetTpl, setPresetTpl] = useState(null); // saved workflow being used for a new request
   const my = requests.filter(r => r.requestorId === user.id && r.status !== "withdrawn");
   const pending = my.filter(r => r.status === "pending");
+  // HQHB: sent back by an approver, waiting on me to revise and resubmit.
+  const returned = my.filter(r => r.status === "changes_requested");
   // Two separate lists: requests I RAISED that are approved, and documents I was
   // asked to sign and signed (someone else's request).
   const iSigned = r => iSignedInWorkflow(r, user.id);
@@ -1088,6 +1151,7 @@ function RequestorView(props) {
   // plus — when an admin has appointed me an approver for a team — that team's
   // pending requests (authority, not role, confers the right to sign).
   const awaitingMySig = requests.filter(r => isMyTurn(r, user.id, user.signingAuthorityTeams));
+  const hrmsDocs = useHrmsDocuments(user.id, requests);
 
   // Confidential is chosen via the checkbox inside the form (Section 00) —
   // the up-front popup was removed at the owner's request (2026-08-12).
@@ -1104,6 +1168,8 @@ function RequestorView(props) {
   if (tab === "approved") return <ApprovedList {...props} back={() => setTab("home")} items={myApproved} title="My approved requests" />;
   if (tab === "signed") return <ApprovedList {...props} back={() => setTab("home")} items={mySigned} title="My signed documents" />;
   if (tab === "rejected") return <RejectedList {...props} back={() => setTab("home")} items={my.filter(r => r.status === "rejected")} />;
+  if (tab === "returned") return <PendingList {...props} back={() => setTab("home")} items={returned} title="Returned for changes" />;
+  if (tab === "hrms") return <HrmsDocumentsList items={hrmsDocs} onOpen={props.openRequest} back={() => setTab("home")} />;
 
   const inWindow = my.filter(r => r.status === "approved_pending").length;
   const rejectedCount = my.filter(r => r.status === "rejected").length;
@@ -1112,6 +1178,8 @@ function RequestorView(props) {
     { key: "workflows", icon: GitBranch, title: "My Workflows", desc: "Save your signing routes once — reuse with any document.", color: "var(--c-gold)" },
     { key: "selfsign", icon: PenTool, title: "Sign your documents", desc: "Upload a PDF or Excel file, add your signature, download it — no approvals.", color: "var(--c-gold)" },
     { key: "awaiting-sig", icon: Stamp, title: "Awaiting your signature", desc: "Requests sent directly to you to sign.", badge: awaitingMySig.length },
+    ...hrmsTiles(hrmsDocs),
+    ...(isHqhbBox() || returned.length ? [{ key: "returned", icon: RotateCcw, title: "Returned for changes", desc: "An approver asked for changes — revise and resubmit.", badge: returned.length, color: returned.length ? "#b45309" : undefined }] : []),
     { key: "pending", icon: Clock, title: "Pending requests", desc: "Track what's awaiting signature. Send reminders every 24 hours.", badge: pending.length + inWindow },
     { key: "approved", icon: CheckCircle, title: "My approved requests", desc: "Documents you raised that are signed and finalised.", badge: myApproved.length },
     { key: "signed", icon: PenTool, title: "My signed documents", desc: "Documents sent to you that you have signed.", badge: mySigned.length }
@@ -1122,6 +1190,8 @@ function RequestorView(props) {
       <Hero title={`Welcome back, ${greetName(user.name)}`}
         subtitle={awaitingMySig.length
           ? `${awaitingMySig.length} document${awaitingMySig.length === 1 ? "" : "s"} waiting for your signature.`
+          : returned.length
+            ? `${returned.length} request${returned.length === 1 ? " was" : "s were"} returned to you for changes.`
           : pending.length
             ? `${pending.length} of your request${pending.length === 1 ? " is" : "s are"} out for signature.`
             : "What would you like to do today?"} />
@@ -1129,10 +1199,13 @@ function RequestorView(props) {
       <StatStrip stats={[
         { label: "Awaiting me", value: awaitingMySig.length, onClick: () => setTab("awaiting-sig"), color: "var(--c-gold)" },
         { label: "Pending", value: pending.length, onClick: () => setTab("pending") },
+        ...(isHqhbBox() ? [{ label: "Returned", value: returned.length, onClick: () => setTab("returned"), color: "#b45309" }] : []),
         { label: "In 1h window", value: inWindow, onClick: () => setTab("pending"), color: "#8B4A14" },
         { label: "Approved", value: myApproved.length, onClick: () => setTab("approved"), color: "var(--c-forest)" },
         { label: "Rejected", value: rejectedCount, onClick: () => setTab("rejected"), color: "var(--c-rust)" },
       ]} />
+
+      <ReturnedBlock items={returned} teams={props.teams} users={props.users} onOpen={() => setTab("returned")} />
 
       {/* Action-first: documents waiting for MY signature come before everything */}
       {awaitingMySig.length > 0 && (
@@ -1217,17 +1290,57 @@ function RecentActivity({ my, teams }) {
 // ============================================================
 //   PENDING · APPROVED · REJECTED LISTS (Requestor)
 // ============================================================
-function PendingList({ items, teams, users, user, sendReminder, cancelRequest, back, notify, title = "Pending requests" }) {
+// Returned-for-changes requests, shown first on the home screen so the ask is
+// never buried under the tiles.
+function ReturnedBlock({ items, teams, users, onOpen }) {
+  if (!items.length) return null;
+  return (
+    <div className="mt-8">
+      <h3 className="font-display text-2xl mb-4">Returned for changes</h3>
+      <div className="card overflow-hidden" style={{ borderLeft: "3px solid #d97706" }}>
+        {items.slice(0, 3).map((r, i) => {
+          const last = [...(r.recommendations || [])].reverse().find(x => !x.resubmittedAt);
+          return (
+            <div key={r.id}>
+              <RequestRow r={r} teams={teams} users={users} i={i}
+                actions={<button className="btn-primary text-xs" onClick={onOpen}>Revise &amp; resubmit <ArrowRight size={12} /></button>} />
+              {last && (
+                <div className="px-5 pb-3 -mt-1 text-xs opacity-70 flex gap-1.5">
+                  <MessageSquare size={12} className="shrink-0 mt-0.5" />
+                  <span className="line-clamp-2">{last.requestedByName || "The approver"}: {last.recommendation}</span>
+                </div>
+              )}
+            </div>
+          );
+        })}
+      </div>
+    </div>
+  );
+}
+
+function PendingList({ items, teams, users, user, sendReminder, cancelRequest, refresh, back, notify, title = "Pending requests" }) {
+  // A requestor chasing a document wants to know who is holding it.
+  const search = useListSearch(items, { people: waitingOnOf, label: "Waiting on" });
+  const pager = usePagination(search.visible);
   const [open, setOpen] = useState(null);
+  const [revisingId, setRevisingId] = useState(null);
+  const revising = items.find(r => r.id === revisingId);
   return (
     <div>
       <BackHeader back={back} title={title} step={`${items.length} total`} />
-      {items.length === 0 ? <Empty icon={Inbox} text="Nothing pending. You're all caught up." /> : (
+      {items.length > 0 && <ListSearchBar state={search} className="mt-5" />}
+      {items.length === 0 ? <Empty icon={Inbox} text="Nothing pending. You're all caught up." /> : search.visible.length === 0 ? <NoMatches onClear={search.clear} /> : (
+        <>
         <div className="card mt-8 overflow-hidden">
-          {items.map((r, i) => (
+          {pager.visible.map((r, i) => (
             <RequestRow key={r.id} r={r} teams={teams} users={users} i={i}
               actions={(
                 <div className="flex flex-wrap gap-2">
+                  {r.status === "changes_requested" && r.requestorId === user?.id && (
+                    <button className="btn-primary text-xs" onClick={() => setRevisingId(r.id)}>
+                      <RotateCcw size={12} /> Revise &amp; resubmit
+                    </button>
+                  )}
                   <button className="btn-ghost text-xs" onClick={() => setOpen(r)}><Eye size={12} /> Preview</button>
                   {r.status === "pending" && (
                     <button className="btn-gold text-xs" onClick={() => sendReminder(r.id)}>
@@ -1235,55 +1348,327 @@ function PendingList({ items, teams, users, user, sendReminder, cancelRequest, b
                     </button>
                   )}
                   {/* Requestor can withdraw their own request while it's still pending. */}
-                  {r.status === "pending" && cancelRequest && r.requestorId === user?.id && (
+                  {(r.status === "pending" || r.status === "changes_requested") && cancelRequest && r.requestorId === user?.id && (
                     <button className="btn-ghost text-xs" style={{ color: "var(--c-rust-deep, #7A1F1F)" }} onClick={() => cancelRequest(r.id)}>
                       <Undo2 size={12} /> Withdraw
                     </button>
                   )}
-                  {r.hasSignedFile && <DownloadBtn req={r} user={user} />}
-                  {r.hasSignedFile && <PrintBtn req={r} />}
+                  {/* Offered whether or not anything has been signed yet. On a
+                      multi-step route a document can sit here for days with no
+                      signed copy in existence, and the requestor still needs to
+                      be able to take a copy away (owner, 2026-11-02). Both
+                      buttons already fall back to the ORIGINAL file when there
+                      is no signed one, and both keep the confidential rules:
+                      Download hides itself unless the requestor owns a fully
+                      signed document, Print hides itself outright, and the
+                      server refuses either way. */}
+                  {/* Retention may already have removed the files; the server
+                      answers 410 for those, so do not offer a dead button. */}
+                  {!r.filesPurgedAt && <DownloadBtn req={r} user={user} />}
+                  {!r.filesPurgedAt && <PrintBtn req={r} />}
                 </div>
               )} />
           ))}
         </div>
+        <Pager state={pager} />
+      </>
       )}
       {open && <PreviewDrawer user={user} req={open} onClose={() => setOpen(null)} users={users} teams={teams} />}
+      {revising && <ReviseRequest req={revising} users={users} markers={buildWorkflowMarkers(revising, teams)}
+        onClose={() => setRevisingId(null)} onDone={refresh} notify={notify} />}
     </div>
   );
 }
 
-function ApprovedList({ items, teams, users, user, back, title = "Approved requests" }) {
-  const [open, setOpen] = useState(null);
+// Full date-time in IST, e.g. "03 Oct 2026, 4:32:15 pm IST".
+function fmtIST(ms) {
+  if (!ms) return "";
+  try {
+    const s = new Date(Number(ms)).toLocaleString("en-IN", {
+      timeZone: "Asia/Kolkata", day: "2-digit", month: "short", year: "numeric",
+      hour: "numeric", minute: "2-digit", second: "2-digit", hour12: true,
+    });
+    return s.replace(/ /g, " ") + " IST";
+  } catch { return new Date(Number(ms)).toLocaleString() + " IST"; }
+}
+
+// WAQF: forward one of MY OWN fully-signed documents to the HOD for Shz Saab
+// approval, with an optional comment. Once sent, shows when (IST). Renders
+// nothing outside WAQF, or for a document that isn't my own signed one.
+function ShzForwardButton({ req, user, sentAt, onSent, notify }) {
+  const [open, setOpen] = useState(false);
+  const [comment, setComment] = useState("");
+  const [busy, setBusy] = useState(false);
+  if (user?.orgId !== "waqf" || req.requestorId !== user.id || req.status !== "approved") return null;
+  if (sentAt) {
+    return (
+      <span className="text-xs px-2 py-1 rounded inline-flex items-center gap-1"
+        style={{ backgroundColor: "rgba(45,95,47,.12)", color: "var(--c-forest)" }}
+        title={`Sent for Shz Saab Approval on ${fmtIST(sentAt)}`}>
+        <Check size={12} /> Sent for Shz Saab · {fmtIST(sentAt)}
+      </span>
+    );
+  }
+  const submit = async () => {
+    setBusy(true);
+    try {
+      const f = await api.forwardForShz(req.id, comment.trim());
+      notify?.("Sent for Shz Saab Approval", "success");
+      setOpen(false); setComment("");
+      onSent?.(req.id, f.forwardedAt);
+    } catch (e) { notify?.(e.message || "Could not send", "error"); }
+    finally { setBusy(false); }
+  };
+  return (
+    <>
+      <button className="btn-ghost text-xs" onClick={() => setOpen(true)}
+        title="Forward this signed document to the HOD for Shz Saab approval">
+        <Send size={12} /> Send for Shz Saab Approval
+      </button>
+      {open && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center p-4" style={{ backgroundColor: "rgba(15,26,46,.45)" }} onClick={() => !busy && setOpen(false)}>
+          <div className="card p-6 w-full max-w-md anim-in" onClick={e => e.stopPropagation()}>
+            <div className="font-display text-xl mb-1">Send for Shz Saab Approval</div>
+            <div className="text-sm opacity-60 mb-4 truncate">{req.fileName}</div>
+            <label className="block text-xs tracking-wider uppercase opacity-70 mb-2">Comment (optional)</label>
+            <textarea value={comment} onChange={e => setComment(e.target.value)} rows={3} className="w-full mb-4" placeholder="Anything the HOD should note…" disabled={busy} autoFocus />
+            <div className="flex justify-end gap-2">
+              <button className="btn-ghost" onClick={() => setOpen(false)} disabled={busy}>Cancel</button>
+              <button className="btn-primary" onClick={submit} disabled={busy}><Send size={14} /> {busy ? "Sending…" : "Send"}</button>
+            </div>
+          </div>
+        </div>
+      )}
+    </>
+  );
+}
+
+// WAQF: the Manzuri (Shz Saab's approval) coming back. On the same document
+// that was sent, the requestor marks it received — the time is recorded — and
+// can upload the Manzuri itself (PDF or a photo/scan), now or later.
+async function openManzuri(requestId, notify) {
+  try { window.open(await api.manzuriBlob(requestId), "_blank"); }
+  catch (e) { notify?.(e.message || "Could not open the Manzuri", "error"); }
+}
+
+function ManzuriControl({ req, manzuri, onSaved, notify }) {
+  const [open, setOpen] = useState(false);
+  const [file, setFile] = useState(null);
+  const [note, setNote] = useState("");
+  const [busy, setBusy] = useState(false);
+  const pick = (f) => {
+    if (!f) return;
+    if (!/\.(pdf|jpe?g|png)$/i.test(f.name)) { notify?.("The Manzuri must be a PDF, JPG or PNG", "error"); return; }
+    setFile(f);
+  };
+  const save = async () => {
+    setBusy(true);
+    try {
+      const m = await api.recordManzuri(req.id, { file, note: note.trim() });
+      onSaved?.(req.id, m);
+      notify?.(manzuri ? "Manzuri uploaded" : "Manzuri received — recorded", "success");
+      setOpen(false); setFile(null); setNote("");
+    } catch (e) { notify?.(e.message || "Could not save", "error"); }
+    finally { setBusy(false); }
+  };
+  return (
+    <>
+      {!manzuri ? (
+        <button className="btn-gold text-xs" onClick={() => setOpen(true)} title="Shz Saab's approval is back — record it and upload the Manzuri">
+          <CheckCircle size={12} /> Manzuri Received
+        </button>
+      ) : (
+        <>
+          <span className="text-xs px-2 py-1 rounded inline-flex items-center gap-1"
+            style={{ backgroundColor: "rgba(184,137,74,.14)", color: "#8B6914" }}
+            title={`Manzuri received on ${fmtIST(manzuri.receivedAt)}${manzuri.uploadedAt ? ` · uploaded ${fmtIST(manzuri.uploadedAt)}` : ""}`}>
+            <CheckCircle size={12} /> Manzuri received · {fmtIST(manzuri.receivedAt)}
+          </span>
+          {manzuri.fileName
+            ? <button className="btn-ghost text-xs" onClick={() => openManzuri(req.id, notify)}><Eye size={12} /> View Manzuri</button>
+            : <button className="btn-ghost text-xs" onClick={() => setOpen(true)}><Upload size={12} /> Upload Manzuri</button>}
+        </>
+      )}
+      {open && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center p-4" style={{ backgroundColor: "rgba(15,26,46,.45)" }} onClick={() => !busy && setOpen(false)}>
+          <div className="card p-6 w-full max-w-md anim-in" onClick={e => e.stopPropagation()}>
+            <div className="font-display text-xl mb-1">{manzuri ? "Upload the Manzuri" : "Manzuri received"}</div>
+            <div className="text-sm opacity-60 mb-4 truncate">{req.fileName}</div>
+            <FileDrop multiple={false} onFiles={fs => pick(fs[0])}
+              className="card p-5 mb-3 flex flex-col items-center justify-center text-center cursor-pointer tile-hover" style={{ borderStyle: "dashed" }}>
+              <Upload size={18} className="opacity-50 mb-1.5" />
+              <div className="text-sm font-medium">{file ? file.name : "Upload the Manzuri — or drag it here"}</div>
+              <div className="text-xs opacity-50 mt-0.5">{file ? "Click to choose a different file" : "PDF, or a photo/scan (JPG, PNG)"}{!manzuri && " · optional — you can add it later"}</div>
+              <input type="file" className="hidden" accept=".pdf,.jpg,.jpeg,.png" onChange={e => { pick(e.target.files?.[0]); e.target.value = ""; }} />
+            </FileDrop>
+            {!manzuri && (
+              <>
+                <label className="block text-xs tracking-wider uppercase opacity-70 mb-2">Note (optional)</label>
+                <textarea value={note} onChange={e => setNote(e.target.value)} rows={2} className="w-full mb-3" placeholder="e.g. received by hand from the office" disabled={busy} />
+              </>
+            )}
+            <div className="text-xs opacity-60 mb-4 inline-flex items-center gap-1"><Clock size={11} /> {manzuri ? `Received ${fmtIST(manzuri.receivedAt)} — this time stays as it is.` : "The time is recorded now and shown to the HOD."}</div>
+            <div className="flex justify-end gap-2">
+              <button className="btn-ghost" onClick={() => setOpen(false)} disabled={busy}>Cancel</button>
+              <button className="btn-primary" onClick={save} disabled={busy || (manzuri && !file)}>
+                <CheckCircle size={14} /> {busy ? "Saving…" : manzuri ? "Upload" : "Mark received"}
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+    </>
+  );
+}
+
+// The HOD tracking board (WAQF), shown to anyone on the HOD team. View-only:
+// every document sent for Shz Saab approval, with requestor, optional comment,
+// and the IST timestamp — plus a link to open the signed document.
+function HodDashboard({ user, notify, back }) {
+  const [rows, setRows] = useState(null);
+  useEffect(() => { api.shzForwards().then(setRows).catch(() => setRows([])); }, []);
+  // The HOD sees every forward; anyone else only the documents they signed or
+  // hold signing authority for (the server decides).
+  const viewSigned = async (requestId) => {
+    try { const url = await api.getRequestFileBlob(requestId, "signed"); window.open(url, "_blank"); }
+    catch (e) { notify?.(e.message || "Could not open the document", "error"); }
+  };
   return (
     <div>
-      <BackHeader back={back} title={title} step={`${items.length} signed`} />
-      {items.length === 0 ? <Empty icon={Archive} text={`No ${title.replace(/^My /i, "").toLowerCase()} yet.`} /> : (
-        <div className="card mt-8 overflow-hidden">
-          {items.map((r, i) => (
-            <RequestRow key={r.id} r={r} teams={teams} users={users} i={i}
-              actions={(
-                <div className="flex flex-wrap gap-2">
-                  <button className="btn-ghost text-xs" onClick={() => setOpen(r)}><Eye size={12} /> Preview</button>
-                  <DownloadBtn req={r} user={user} />
-                  <PrintBtn req={r} />
-                </div>
-              )} />
+      <BackHeader back={back} title="Shz Saab Approvals"
+        step={rows ? (user?.isHod ? `${rows.length} sent` : `${rows.length} you signed or hold authority for`) : "…"} />
+      {rows == null ? (
+        <div className="card p-6 text-sm opacity-50 mt-8">Loading…</div>
+      ) : rows.length === 0 ? (
+        <Empty icon={Inbox} text={user?.isHod ? "Nothing has been sent for Shz Saab approval yet." : "None of the documents you signed has been sent for Shz Saab approval yet."} />
+      ) : (
+        <div className="card mt-8 overflow-hidden divide-y" style={{ borderColor: "var(--c-ink-08)" }}>
+          {rows.map((f) => (
+            <div key={f.id} className="p-4 flex flex-col sm:flex-row sm:items-start gap-3">
+              <div className="min-w-0 flex-1">
+                <div className="font-medium truncate">{f.fileName}</div>
+                <div className="text-xs opacity-60 mt-0.5">From {f.requestorName}</div>
+                {f.comment && <div className="text-sm mt-1.5 px-3 py-2 rounded" style={{ backgroundColor: "rgba(184,137,74,.08)" }}>{f.comment}</div>}
+                <div className="text-xs mt-1.5 inline-flex items-center gap-1 opacity-70"><Clock size={11} /> Sent {fmtIST(f.forwardedAt)}</div>
+                {f.manzuri ? (
+                  <div className="text-xs mt-1.5 px-3 py-2 rounded" style={{ backgroundColor: "rgba(184,137,74,.12)", color: "#6E5310" }}>
+                    <div className="font-medium inline-flex items-center gap-1"><CheckCircle size={12} /> Manzuri received · {fmtIST(f.manzuri.receivedAt)}</div>
+                    {f.manzuri.uploadedAt && f.manzuri.uploadedAt !== f.manzuri.receivedAt && (
+                      <div className="opacity-80 mt-0.5">Manzuri uploaded {fmtIST(f.manzuri.uploadedAt)}</div>
+                    )}
+                    {!f.manzuri.fileName && <div className="opacity-80 mt-0.5">Not uploaded yet</div>}
+                    {f.manzuri.note && <div className="mt-1 opacity-90">{f.manzuri.note}</div>}
+                  </div>
+                ) : (
+                  <div className="text-xs mt-1.5 opacity-60 inline-flex items-center gap-1 ml-3"><Clock size={11} /> Awaiting Manzuri</div>
+                )}
+              </div>
+              <div className="shrink-0 flex flex-wrap gap-2">
+                <button className="btn-ghost text-xs" onClick={() => viewSigned(f.requestId)}><Eye size={12} /> View document</button>
+                {f.manzuri?.fileName && (
+                  <button className="btn-gold text-xs" onClick={() => openManzuri(f.requestId, notify)}><Eye size={12} /> View Manzuri</button>
+                )}
+              </div>
+            </div>
           ))}
         </div>
       )}
-      {open && <PreviewDrawer user={user} req={open} onClose={() => setOpen(null)} users={users} teams={teams} />}
     </div>
+  );
+}
+
+// Who a pending document is waiting on. nextPendingSigner is the single source
+// of that truth — it mirrors the server's ordering — and a single-approver
+// request falls back to the named approver.
+function waitingOnOf(r) {
+  const next = nextPendingSigner(r);
+  if (next?.userId) return [{ id: next.userId, name: next.userName || "Unknown" }];
+  return r.approverId ? [{ id: r.approverId, name: r.approverName || "Unknown" }] : [];
+}
+
+// Who rejected it: the signer who turned it down, or the approver recorded
+// against a single-approver request.
+function rejectedByOf(r) {
+  for (const st of r.workflow || []) {
+    for (const sg of st.signers || []) {
+      if (sg.status === "rejected" && sg.userId) return [{ id: sg.userId, name: sg.userName || "Unknown" }];
+    }
+  }
+  return r.approverId ? [{ id: r.approverId, name: r.approverName || "Unknown" }] : [];
+}
+
+// Who raised it. This is the useful question on an approver's own screens,
+// where every document is already theirs to act on.
+function requestorOf(r) {
+  return r.requestorId ? [{ id: r.requestorId, name: r.requestorName || "Unknown" }] : [];
+}
+
+// Who approved a document: everyone who signed it on its route, or the team
+// approver of a single-approver request — never the person looking.
+function approversOf(r, user) {
+  const out = new Map();
+  for (const st of r.workflow || []) for (const sg of st.signers || []) {
+    if (sg.status === "signed" && sg.userId && sg.userId !== user?.id) out.set(sg.userId, sg.userName || "Unknown");
+  }
+  if (!out.size && r.approverId && r.approverId !== user?.id) out.set(r.approverId, r.approverName || "Unknown");
+  return [...out].map(([id, name]) => ({ id, name }));
+}
+
+function ApprovedList({ items, teams, users, user, back, notify, title = "Approved requests" }) {
+  const [open, setOpen] = useState(null);
+  // WAQF only: which of my documents have been sent for Shz Saab approval, and
+  // which of those have their Manzuri back.
+  const [sentMap, setSentMap] = useState({});
+  const [manzuriMap, setManzuriMap] = useState({});
+  useEffect(() => {
+    if (user?.orgId !== "waqf") return;
+    api.shzSentAll().then(({ sent, manzuri }) => { setSentMap(sent); setManzuriMap(manzuri); }).catch(() => {});
+  }, [user?.orgId]);
+  return (
+    <>
+      <FolderedList items={items} title={title} back={back} notify={notify}
+        emptyIcon={Archive} emptyText={`No ${title.replace(/^My /i, "").toLowerCase()} yet.`}
+        // Search, and filter by who approved — offering only the people who
+        // actually approved these documents (owner, 2026-11-02).
+        search={{ people: (r) => approversOf(r, user), label: "Approved by" }}
+        renderRow={(r, i, moveMenu, rowProps) => (
+          <RequestRow key={r.id} r={r} teams={teams} users={users} i={i} {...rowProps}
+            actions={(
+              <div className="flex flex-wrap gap-2">
+                <button className="btn-ghost text-xs" onClick={() => setOpen(r)}><Eye size={12} /> Preview</button>
+                <DownloadBtn req={r} user={user} />
+                <PrintBtn req={r} />
+                {moveMenu}
+              </div>
+            )}
+            footer={user?.orgId === "waqf" && r.requestorId === user?.id && r.status === "approved" ? (
+              <>
+                <ShzForwardButton req={r} user={user} sentAt={sentMap[r.id]} notify={notify}
+                  onSent={(id, at) => setSentMap(m => ({ ...m, [id]: at }))} />
+                {sentMap[r.id] && (
+                  <ManzuriControl req={r} manzuri={manzuriMap[r.id]} notify={notify}
+                    onSaved={(id, m) => setManzuriMap(x => ({ ...x, [id]: m }))} />
+                )}
+              </>
+            ) : null} />
+        )} />
+      {open && <PreviewDrawer user={user} req={open} onClose={() => setOpen(null)} users={users} teams={teams} />}
+    </>
   );
 }
 
 function RejectedList({ items, teams, users, user, back }) {
   const [open, setOpen] = useState(null);
+  const search = useListSearch(items, { people: rejectedByOf, label: "Rejected by" });
+  const pager = usePagination(search.visible);
   return (
     <div>
       <BackHeader back={back} title="Rejected requests" step={`${items.length} rejected`} />
-      {items.length === 0 ? <Empty icon={FileX} text="No rejected requests." /> : (
+      {items.length > 0 && <ListSearchBar state={search} className="mt-5" />}
+      {items.length === 0 ? <Empty icon={FileX} text="No rejected requests." /> : search.visible.length === 0 ? <NoMatches onClear={search.clear} /> : (
+        <>
         <div className="card mt-8 overflow-hidden">
-          {items.map((r, i) => (
+          {pager.visible.map((r, i) => (
             <RequestRow key={r.id} r={r} teams={teams} users={users} i={i}
               actions={(
                 <div className="flex flex-wrap gap-2">
@@ -1298,6 +1683,8 @@ function RejectedList({ items, teams, users, user, back }) {
               )} />
           ))}
         </div>
+        <Pager state={pager} />
+      </>
       )}
       {open && <PreviewDrawer user={user} req={open} onClose={() => setOpen(null)} users={users} teams={teams} />}
     </div>
@@ -1345,6 +1732,85 @@ function buildWorkflowMarkers(req, teams, { highlightUserId } = {}) {
   return out;
 }
 
+// ============================================================
+//   SUPPORTING DOCUMENTS, SHOWN AS DOCUMENTS
+//   ------------------------------------------------------------
+//   A document sent for reading only is rendered exactly like the one being
+//   signed — same viewer, same width — rather than reduced to a link the
+//   approver has to decide to click. It carries no signature boxes and no
+//   action, because nothing is ever signed on it.
+//
+//   Position comes from the requestor's own ordering: sortOrder is negative for
+//   documents they put above the signed one and positive for below, so
+//   `place` renders the matching half around it.
+//
+//   No organisation check: the routes are absent off HQHB, so the list comes
+//   back empty and this renders nothing.
+// ============================================================
+function SupportingDocs({ requestId, place = "after", locked = false }) {
+  const [items, setItems] = useState([]);
+
+  useEffect(() => {
+    let alive = true;
+    const urls = [];
+    (async () => {
+      let list = [];
+      try { list = await api.attachments(requestId); } catch { return; }
+      const mine = (list || []).filter(a => (place === "before" ? a.sortOrder < 0 : a.sortOrder >= 0));
+      const loaded = [];
+      for (const a of mine) {
+        try {
+          // A supporting document signed by the approval shows its signed copy.
+          const url = await api.attachmentBlob(requestId, a.id, a.signed);
+          urls.push(url);
+          loaded.push({ ...a, file: { name: a.fileName, base64: url, ext: a.fileType === "pdf" ? "pdf" : "xlsx" } });
+        } catch { /* one unreadable document must not hide the rest */ }
+      }
+      if (alive) setItems(loaded); else urls.forEach(u => URL.revokeObjectURL(u));
+    })();
+    // Object URLs are per-mount; releasing them on unmount keeps a long review
+    // session from holding every document it has opened.
+    return () => { alive = false; urls.forEach(u => URL.revokeObjectURL(u)); };
+  }, [requestId, place]);
+
+  // A confidential parent hides its supporting documents behind the same gate.
+  if (locked || !items.length) return null;
+
+  return (
+    <>
+      {items.map(a => (
+        <div key={a.id} className="mb-4">
+          <div className="text-xs tracking-wider uppercase opacity-50 mb-2 flex items-center gap-1.5">
+            <Paperclip size={12} /> {a.fileName} — {a.signed
+              ? "signed with this approval"
+              : a.needsSignature ? "signed with this approval when approved" : "sent for reading, not signed"}
+          </div>
+          <Suspense fallback={<ViewerFallback />}>
+            <DocPreview file={a.file} fill
+              markers={a.needsSignature && !a.signed
+                ? a.boxes.map((b, i) => ({ ...b, id: `att-${a.id}-${i}`, page: b.page || 1, label: a.boxes.length > 1 ? `SIGN HERE #${i + 1}` : "SIGN HERE" }))
+                : []} />
+          </Suspense>
+        </div>
+      ))}
+    </>
+  );
+}
+
+// A request whose storage period has ended: the record stays, the files do not.
+function RemovedDocument({ req }) {
+  return (
+    <div className="card p-8 text-center">
+      <Hourglass size={20} className="mx-auto mb-2" style={{ color: "var(--c-gold)" }} />
+      <div className="text-sm font-medium">This document was removed on {fmtShort(req.filesPurgedAt)}</div>
+      <div className="text-xs opacity-60 mt-1 max-w-md mx-auto">
+        {requestTypeLabel(req.requestType)} documents are kept for {retentionLabel(req.retentionDays)} once decided.
+        The requestor was emailed their copy before it was removed; the record of who signed and when remains here.
+      </div>
+    </div>
+  );
+}
+
 function PreviewDrawer({ req, onClose, users, teams, user }) {
   const [file, setFile] = useState(null);
   // One scroller only: the drawer. The website scrollbar disappears while the
@@ -1363,6 +1829,7 @@ function PreviewDrawer({ req, onClose, users, teams, user }) {
   useEscapeKey(true, onClose);
   useEffect(() => {
     if (locked) { setFile(null); return; }
+    if (req.filesPurgedAt) return; // its storage period ended — nothing to load
     let url = null;
     (async () => {
       try {
@@ -1402,6 +1869,11 @@ function PreviewDrawer({ req, onClose, users, teams, user }) {
                 Completed {fmt(req.finalizedAt)} IST
               </div>
             )}
+            {req.expiresAt && !req.filesPurgedAt && (
+              <div className="text-[10px] sm:text-xs mt-0.5 opacity-70">
+                Stored until {fmtShort(req.expiresAt)} — {req.requestorId === user?.id ? "download your copy before then" : "then removed from SignFlow"}
+              </div>
+            )}
           </div>
           <div className="flex flex-wrap items-center justify-end gap-1 sm:gap-2 shrink-0">
             {req.confidential && <ConfidentialBadge />}
@@ -1410,15 +1882,25 @@ function PreviewDrawer({ req, onClose, users, teams, user }) {
                 hunt for the row in a list. The buttons carry their own rules
                 (greyed inside the 1-hour window; confidential = requestor only,
                 once fully signed, and only while unlocked). */}
-            {!locked && <DownloadBtn req={req} user={user} />}
-            {!locked && <PrintBtn req={req} />}
+            {!locked && !req.filesPurgedAt && <DownloadBtn req={req} user={user} />}
+            {!locked && !req.filesPurgedAt && <PrintBtn req={req} />}
             <StatusPill status={req.status} />
             <button onClick={onClose} className="btn-ghost text-xs"><X size={14} /></button>
           </div>
         </div>
         <div className="p-4 sm:p-6">
           {req.workflow?.length > 0 && <WorkflowSummary req={req} teams={teams} />}
-          {locked ? (
+          <RecommendationHistory recs={req.recommendations} requestorName={req.requestorName || users.find(u => u.id === req.requestorId)?.name} />
+          {/* The requestor's remarks explain the ask, so they come BEFORE the
+              document — the same order as the approver's review drawer. */}
+          {req.note && (
+            <div className="card p-4 text-sm mb-4">
+              <div className="text-xs tracking-wider uppercase opacity-50 mb-2">Note from {users.find(u => u.id === req.requestorId)?.name || "the requestor"}</div>
+              <div style={{ whiteSpace: "pre-wrap" }}>{req.note}</div>
+            </div>
+          )}
+          <SupportingDocs requestId={req.id} place="before" locked={locked || !!req.filesPurgedAt} />
+          {req.filesPurgedAt ? <RemovedDocument req={req} /> : locked ? (
             <div className="card p-8 text-center">
               <Lock size={20} className="mx-auto mb-2" style={{ color: "var(--c-gold)" }} />
               <div className="text-sm font-medium">This document is locked</div>
@@ -1429,7 +1911,7 @@ function PreviewDrawer({ req, onClose, users, teams, user }) {
               <DocPreview file={file} markers={markers} styleMap={leaveStyles} fill />
             </Suspense>
           ) : <div className="text-sm opacity-50">Loading file…</div>}
-          {req.note && <div className="mt-4 card p-4 text-sm"><div className="text-xs tracking-wider uppercase opacity-50 mb-2">Requestor note</div>{req.note}</div>}
+          <SupportingDocs requestId={req.id} place="after" locked={locked || !!req.filesPurgedAt} />
           {req.status === "rejected" && (req.rejectReason || req.hasRejectVoice) && (
             <div className="mt-4 card p-4 text-sm" style={{ borderLeft: "3px solid var(--c-rust)" }}>
               <div className="text-xs tracking-wider uppercase opacity-50 mb-2">Rejection</div>
@@ -1453,7 +1935,7 @@ function PreviewDrawer({ req, onClose, users, teams, user }) {
 //   APPROVER VIEW
 // ============================================================
 function ApproverView(props) {
-  const { user, requests, teams, users, notify, approveRequest, rejectRequest, undoApproval } = props;
+  const { user, requests, teams, users, notify, approveRequest, rejectRequest, recommendChanges, undoApproval } = props;
   const [tab, setTab] = useState("home");
   const [newType, setNewType] = useState(null);
   const [presetTpl, setPresetTpl] = useState(null); // saved workflow being used for a new request
@@ -1464,6 +1946,22 @@ function ApproverView(props) {
   // the up-front popup was removed at the owner's request (2026-08-12).
   const openNew = (type = null) => { setNewType(type); setTab("new"); };
   useBackHandler(tab !== "home", () => { setNewType(null); setPresetTpl(null); setTab("home"); });
+  // Documents an assistant's CC stage has sent here to be READ. A separate API
+  // from everything else on this screen, because these are not requests —
+  // nobody is being asked to sign one. The route 404s outside HQHB, so a
+  // failure is silence rather than an error shown to someone it cannot concern.
+  const [forInfo, setForInfo] = useState([]);
+  const loadForInfo = () => api.ccForMe().then(setForInfo).catch(() => setForInfo([]));
+  useEffect(() => { loadForInfo(); }, [user.id]);
+  const unopenedForInfo = forInfo.filter(d => !d.viewedAt).length;
+  // WAQF: documents this signer signed (or holds authority for) that were sent
+  // for Shz Saab approval. The HOD always has the tile; anyone else gets it once
+  // there is something to show. Asked only on WAQF, where the route exists.
+  const [shzCount, setShzCount] = useState(0);
+  useEffect(() => {
+    if (user.orgId !== "waqf" || user.isHod) return;
+    api.shzForwards().then(r => setShzCount((r || []).length)).catch(() => setShzCount(0));
+  }, [user.id]);
   const isWorkflowSigner = r => (r.workflow || []).some(st => st.signers.some(s => s.userId === user.id));
   const iSigned = r => iSignedInWorkflow(r, user.id);
   // Requests routed to me to SIGN — never my own (I don't approve what I raised).
@@ -1476,24 +1974,20 @@ function ApproverView(props) {
   });
   // Requests I raised myself, to track.
   const myRequests = requests.filter(r => r.requestorId === user.id && r.status !== "withdrawn");
-  const myOpen = myRequests.filter(r => r.status === "pending" || r.status === "approved_pending").length;
+  const myReturned = myRequests.filter(r => r.status === "changes_requested");
+  const myOpen = myRequests.filter(r => r.status === "pending" || r.status === "approved_pending").length + myReturned.length;
+  // HQHB: what I sent back for changes, now with the requestor.
+  const sentBack = requests.filter(r => r.status === "changes_requested" && r.requestorId !== user.id
+    && (r.recommendations || []).some(x => x.requestedBy === user.id && !x.resubmittedAt));
   // Only what I can act on NOW. Being on the route isn't enough — a request I've
   // already signed, or one sitting with an earlier signer, is not my pending work.
   const pending = mine.filter(r => isMyTurn(r, user.id, user.signingAuthorityTeams));
   // On the route, still open, but waiting on somebody else.
   const waitingOnOthers = mine.filter(r => r.status === "pending" && !isMyTurn(r, user.id, user.signingAuthorityTeams));
   const pendingApproved = mine.filter(r => r.status === "approved_pending" && (r.approverId === user.id || iSigned(r)));
-  // Personal, not organisational. These were briefly widened to the whole board,
-  // at the owner's request, after an approver on none of a box's routes saw an
-  // empty console. Seen in production the trade did not hold: every signer could
-  // read the name and the count of every document in the organisation. Scoped
-  // back to the routes this person is on — what was sent to them, and what they
-  // sent, which appears under their own requests.
-  //
-  // The counts come from these same lists, so a total cannot leak back what the
-  // rows no longer show. A number is a disclosure of its own.
   const approved = mine.filter(r => r.status === "approved" && (r.approverId === user.id || iSigned(r)));
   const rejected = mine.filter(r => r.status === "rejected" && (r.approverId === user.id || iSigned(r)));
+  const hrmsDocs = useHrmsDocuments(user.id, requests);
 
   if (tab === "new") return <NewRequest {...props} defaultType={newType} presetWorkflow={presetTpl}
     onDone={() => { setNewType(null); setPresetTpl(null); setTab("home"); }} />;
@@ -1501,13 +1995,25 @@ function ApproverView(props) {
     onUse={tpl => { setPresetTpl(tpl); setTab("new"); }} />;
   if (tab === "selfsign") return <SelfSignDoc user={user} notify={notify} back={() => setTab("home")} />;
   if (tab === "my-requests") return <PendingList {...props} back={() => setTab("home")} items={myRequests} title="My requests" />;
-  if (tab === "pending") return <ApproverPending {...props} items={pending.concat(pendingApproved)} waiting={waitingOnOthers} back={() => setTab("home")} />;
+  if (tab === "pending") return <ApproverPending {...props} items={pending.concat(pendingApproved)} waiting={waitingOnOthers} returned={sentBack} back={() => setTab("home")} />;
   if (tab === "approved") return <ApproverApproved {...props} items={approved.concat(pendingApproved)} back={() => setTab("home")} />;
   if (tab === "rejected") return <ApproverRejected {...props} items={rejected} back={() => setTab("home")} />;
   if (tab === "authority") return <ApproverAuthority {...props} back={() => setTab("home")} />;
+  if (tab === "shz-hod") return <HodDashboard user={user} users={users} teams={teams} notify={notify} back={() => setTab("home")} />;
+  if (tab === "for-info") return <ForInformationList items={forInfo} notify={notify} onChanged={loadForInfo} back={() => setTab("home")} />;
+  if (tab === "hrms") return <HrmsDocumentsList items={hrmsDocs} onOpen={props.openRequest} back={() => setTab("home")} />;
 
   const tiles = [
+    ...(user.isHod
+      ? [{ key: "shz-hod", icon: Building2, title: "Shz Saab Approvals", desc: "Documents sent to the HOD for Shz Saab approval.", color: "var(--c-gold)" }]
+      : shzCount > 0
+        ? [{ key: "shz-hod", icon: Building2, title: "Shz Saab Approvals", desc: "Documents you signed that were sent for Shz Saab approval — and whether the Manzuri is back.", badge: shzCount, color: "var(--c-gold)" }]
+        : []),
+    // Only when something has actually been shared — an empty tile on every
+    // signer's home would be noise on the deployments that never use CC stages.
+    ...(forInfo.length ? [{ key: "for-info", icon: Eye, title: "For your information", desc: "Documents shared with you to read. No signature needed.", badge: unopenedForInfo, color: "var(--c-gold)" }] : []),
     { key: "pending", icon: Stamp, title: "Pending approvals", desc: "Review and sign documents requiring your authority.", badge: pending.length + pendingApproved.length, color: "var(--c-gold)" },
+    ...hrmsTiles(hrmsDocs),
     { key: "new", icon: FilePlus, title: "Make a new request", desc: "Upload a document, pick the type, place the signature boxes.", color: "var(--c-gold)" },
     { key: "workflows", icon: GitBranch, title: "My Workflows", desc: "Save your signing routes once — reuse with any document.", color: "var(--c-gold)" },
     { key: "selfsign", icon: PenTool, title: "Sign your documents", desc: "Upload a PDF or Excel file, add your signature, download it — no approvals.", color: "var(--c-gold)" },
@@ -1531,6 +2037,8 @@ function ApproverView(props) {
         { label: "Rejected", value: rejected.length, onClick: () => setTab("rejected"), color: "var(--c-rust)" },
         { label: "My requests", value: myOpen, onClick: () => setTab("my-requests") },
       ]} />
+
+      <ReturnedBlock items={myReturned} teams={teams} users={users} onOpen={() => setTab("my-requests")} />
 
       {/* Awaiting your approval — FIRST, so what needs action is never buried */}
       <div className="mt-8">
@@ -1559,7 +2067,7 @@ function ApproverView(props) {
       </div>
 
       {quickOpen && <ApproveDrawer req={quickOpen} user={user} users={users} teams={teams}
-        approveRequest={approveRequest} rejectRequest={rejectRequest} undoApproval={undoApproval}
+        approveRequest={approveRequest} rejectRequest={rejectRequest} recommendChanges={recommendChanges} undoApproval={undoApproval}
         onClose={() => setQuickOpenId(null)} notify={notify} />}
     </div>
   );
@@ -1567,7 +2075,99 @@ function ApproverView(props) {
 
 // Requestor-facing list of direct requests waiting for THIS user's signature.
 // Reuses the role-agnostic ApproveDrawer for the actual review + sign.
-function AwaitingSignatureList({ items, user, users, teams, approveRequest, rejectRequest, undoApproval, back, notify }) {
+// Documents a CC stage shared with this person to READ. Everything else on
+// this screen is a request waiting on them; these are not, and the screen says
+// so plainly — the whole point of a CC stage is that nobody is blocked on it.
+//
+// Opening one marks it seen on the server, which is what lets the assistant's
+// report say "seen" rather than only "sent". "Mark as read" exists for the
+// person who has already read the paper on someone's desk.
+function ForInformationList({ items, notify, onChanged, back }) {
+  const [busyId, setBusyId] = useState(null);
+  const unopened = items.filter(d => !d.viewedAt).length;
+
+  const openDoc = async (d) => {
+    setBusyId(d.id);
+    try {
+      const url = await api.ccFileUrl(d.id);
+      window.open(url, "_blank", "noopener");
+      // Revoked late: the new tab still needs the blob while it loads.
+      setTimeout(() => URL.revokeObjectURL(url), 60000);
+      await onChanged();
+    } catch (e) { notify(e.message || "Could not open the document", "error"); }
+    finally { setBusyId(null); }
+  };
+
+  const markSeen = async (d) => {
+    setBusyId(d.id);
+    try { await api.ccMarkSeen(d.id); await onChanged(); }
+    catch (e) { notify(e.message || "Could not update it", "error"); }
+    finally { setBusyId(null); }
+  };
+
+  // The answer the document is waiting for. Saying what happened matters here:
+  // an approval also stamps the card, and a review deliberately does not.
+  const signOff = async (d) => {
+    setBusyId(d.id);
+    try {
+      const r = await api.ccSignOff(d.id);
+      notify(r?.stamped ? "Approved — the document can move on" : "Noted — the document can move on", "success");
+      await onChanged();
+    } catch (e) { notify(e.message || "Could not record that", "error"); }
+    finally { setBusyId(null); }
+  };
+
+  return (
+    <div>
+      <BackHeader back={back} title="For your information" step={unopened ? `${unopened} not opened` : "all opened"} />
+      <div className="card p-4 mt-5 text-sm opacity-70">
+        Shared with you to read. <span className="font-medium">No signature is needed</span> on any of them
+        — though anything marked <span className="font-medium">waiting on you</span> holds its document until you say you are done.
+      </div>
+      {items.length === 0 ? (
+        <Empty icon={Eye} text="Nothing has been shared with you." />
+      ) : (
+        <div className="card divide-y mt-4" style={{ borderColor: "var(--c-ink-08)" }}>
+          {items.map(d => (
+            <div key={d.id} className="p-4 flex items-center gap-3 flex-wrap">
+              <div className="min-w-0 flex-1">
+                <div className="font-medium truncate">{d.title}</div>
+                <div className="text-xs opacity-60 truncate">
+                  {d.fromName ? `from ${d.fromName}` : ""}{d.stageName ? ` · ${d.stageName}` : ""} · shared {fmt(d.notifiedAt)}
+                </div>
+              </div>
+              {(d.asks === "review" || d.asks === "approval") && !d.signedOffAt
+                ? <span className="pill pill-pending shrink-0">Waiting on you</span>
+                : d.viewedAt
+                  ? <span className="pill pill-approved shrink-0"><CheckCircle size={10} /> Opened {fmt(d.viewedAt)}</span>
+                  : <span className="pill pill-pending shrink-0">New</span>}
+              <button className="btn-primary text-xs shrink-0" disabled={busyId === d.id} onClick={() => openDoc(d)}>
+                <Eye size={13} /> {busyId === d.id ? "…" : "Open"}
+              </button>
+              {/* A review or a held approval is waiting on this person: the
+                  card cannot leave its stage until they answer. "Mark as read"
+                  is for the ones that are purely informational. */}
+              {d.asks === "review" || d.asks === "approval" ? (
+                d.signedOffAt
+                  ? <span className="pill pill-approved shrink-0">
+                      <CheckCircle size={10} /> {d.asks === "approval" ? "Approved" : "Signed off"} {fmt(d.signedOffAt)}
+                    </span>
+                  : <button className="btn-primary text-xs shrink-0" disabled={busyId === d.id} onClick={() => signOff(d)}>
+                      <CheckCircle size={13} /> {d.asks === "approval" ? "Approve" : "I have read this"}
+                    </button>
+              ) : (!d.viewedAt && (
+                <button className="btn-ghost text-xs shrink-0" disabled={busyId === d.id} onClick={() => markSeen(d)}>Mark as read</button>
+              ))}
+            </div>
+          ))}
+        </div>
+      )}
+    </div>
+  );
+}
+
+function AwaitingSignatureList({ items, user, users, teams, approveRequest, rejectRequest, recommendChanges, undoApproval, back, notify }) {
+  const pager = usePagination(items);
   const [openId, setOpenId] = useState(null);
   const open = items.find(r => r.id === openId);
   return (
@@ -1576,8 +2176,9 @@ function AwaitingSignatureList({ items, user, users, teams, approveRequest, reje
       {items.length === 0 ? (
         <Empty icon={Inbox} text="No requests are waiting for your signature." />
       ) : (
+        <>
         <div className="card mt-4 overflow-hidden">
-          {items.map((r, i) => (
+          {pager.visible.map((r, i) => (
             <div key={r.id} className={`flex items-center ${i > 0 ? "border-t" : ""}`} style={{ borderColor: "var(--c-ink-08)" }}>
               <div className="flex-1 min-w-0">
                 <RequestRow r={r} teams={teams} users={users} i={0}
@@ -1586,15 +2187,17 @@ function AwaitingSignatureList({ items, user, users, teams, approveRequest, reje
             </div>
           ))}
         </div>
+        <Pager state={pager} />
+      </>
       )}
       {open && <ApproveDrawer req={open} user={user} users={users} teams={teams}
-        approveRequest={approveRequest} rejectRequest={rejectRequest} undoApproval={undoApproval}
+        approveRequest={approveRequest} rejectRequest={rejectRequest} recommendChanges={recommendChanges} undoApproval={undoApproval}
         onClose={() => setOpenId(null)} notify={notify} />}
     </div>
   );
 }
 
-function ApproverPending({ items, waiting = [], user, users, teams, approveRequest, rejectRequest, undoApproval, refresh, back, notify }) {
+function ApproverPending({ items, waiting = [], returned = [], user, users, teams, approveRequest, rejectRequest, recommendChanges, undoApproval, refresh, back, notify }) {
   const [openId, setOpenId] = useState(null);
   const [filterType, setFilterType] = useState("all");
   const [selected, setSelected] = useState(() => new Set());
@@ -1604,7 +2207,12 @@ function ApproverPending({ items, waiting = [], user, users, teams, approveReque
   // rows (already signed, inside the 1-hour window) are excluded.
   const myTurn = (r) => isMyTurn(r, user.id, user.signingAuthorityTeams);
 
-  const visible = items.filter(r => filterType === "all" || (r.requestType || "general") === filterType);
+  const typed = items.filter(r => filterType === "all" || (r.requestType || "general") === filterType);
+  // Layered on the request-type tabs above, so the two narrow together and the
+  // person list reflects whatever tab is open.
+  const search = useListSearch(typed, { people: requestorOf, label: "Requested by" });
+  const pager = usePagination(search.visible);
+  const visible = pager.visible;
   const selectable = visible.filter(myTurn);
   const allSelected = selectable.length > 0 && selectable.every(r => selected.has(r.id));
 
@@ -1680,9 +2288,11 @@ function ApproverPending({ items, waiting = [], user, users, teams, approveReque
         </div>
       )}
 
-      {visible.length === 0 ? <Empty icon={Inbox} text={items.length === 0 ? "Nothing awaiting your approval." : "No requests of this type."} /> : (
+      {items.length > 0 && <ListSearchBar state={search} className="mt-4" />}
+      {visible.length === 0 ? <Empty icon={Inbox} text={items.length === 0 ? "Nothing awaiting your approval." : search.filtering ? "Nothing matches that search." : "No requests of this type."} /> : (
+        <>
         <div className="card mt-2 overflow-hidden">
-          {visible.map((r, i) => {
+          {pager.visible.map((r, i) => {
             const mine = myTurn(r);
             return (
               <div key={r.id} className={`flex items-center ${i > 0 ? "border-t" : ""}`} style={{ borderColor: "var(--c-ink-08)" }}>
@@ -1701,6 +2311,24 @@ function ApproverPending({ items, waiting = [], user, users, teams, approveReque
               </div>
             );
           })}
+        </div>
+        <Pager state={pager} />
+      </>
+      )}
+
+      {/* HQHB: sent back for changes — with the requestor, returns here on resubmit. */}
+      {returned.length > 0 && (
+        <div className="mt-8">
+          <div className="text-xs tracking-widest uppercase opacity-50 mb-2">
+            Sent back for changes · with the requestor ({returned.length})
+          </div>
+          <div className="card overflow-hidden" style={{ opacity: 0.75 }}>
+            {returned.map((r, i) => (
+              <div key={r.id} className={i > 0 ? "border-t" : ""} style={{ borderColor: "var(--c-ink-08)" }}>
+                <RequestRow r={r} teams={teams} users={users} i={0} />
+              </div>
+            ))}
+          </div>
         </div>
       )}
 
@@ -1723,7 +2351,7 @@ function ApproverPending({ items, waiting = [], user, users, teams, approveReque
       )}
 
       {open && <ApproveDrawer req={open} user={user} users={users} teams={teams}
-        approveRequest={approveRequest} rejectRequest={rejectRequest} undoApproval={undoApproval}
+        approveRequest={approveRequest} rejectRequest={rejectRequest} recommendChanges={recommendChanges} undoApproval={undoApproval}
         onClose={() => setOpenId(null)} notify={notify} />}
     </div>
   );
@@ -1847,20 +2475,58 @@ function VoiceRecorder({ value, onChange }) {
 }
 
 // Plays a rejection's recorded voice note (fetched with auth → blob URL).
+// A rejection recording. This used to swallow every failure and render
+// NOTHING: the row said a note existed, no player appeared, and there was no
+// way to tell whether the file was missing or the browser simply could not
+// play it. Both now say so, and both offer the file to download — recordings
+// are webm/opus, which Safari and iOS cannot play at all, so a player that
+// never makes a sound is an expected outcome, not a rare one.
 function VoiceNote({ requestId }) {
   const [url, setUrl] = useState(null);
+  const [state, setState] = useState("loading");   // loading | ready | missing
+  const [unplayable, setUnplayable] = useState(false);
+
   useEffect(() => {
     let u = null, dead = false;
+    setState("loading"); setUnplayable(false);
     api.getRejectVoiceBlob(requestId)
-      .then(x => { if (dead) { URL.revokeObjectURL(x); return; } u = x; setUrl(x); })
-      .catch(() => {});
+      .then(x => { if (dead) { URL.revokeObjectURL(x); return; } u = x; setUrl(x); setState("ready"); })
+      .catch(() => { if (!dead) setState("missing"); });
     return () => { dead = true; if (u) URL.revokeObjectURL(u); };
   }, [requestId]);
-  if (!url) return null;
-  return <FixedAudio src={url} style={{ height: 30, maxWidth: 240 }} className="mt-1" />;
+
+  if (state === "loading") return <div className="text-xs opacity-50 mt-1">Loading the voice note…</div>;
+
+  if (state === "missing") {
+    return (
+      <div className="text-xs mt-1" style={{ color: "var(--c-rust)" }}>
+        The voice note could not be loaded. It may have been removed with the document&rsquo;s files.
+      </div>
+    );
+  }
+
+  return (
+    <div className="mt-1">
+      <FixedAudio src={url} style={{ height: 30, maxWidth: 240 }} onError={() => setUnplayable(true)} />
+      {unplayable && (
+        <div className="text-xs opacity-70 mt-1">
+          This browser cannot play the recording — Safari and iPhone cannot play the format it was recorded in.
+        </div>
+      )}
+      {/* Always offered, not only on failure: a player that produces silence
+          gives no clue, and a file that downloads and plays elsewhere does. */}
+      <a href={url} download={`voice-note-${requestId}.webm`} className="btn-ghost text-xs mt-1 inline-flex">
+        <Download size={12} /> Download the recording
+      </a>
+    </div>
+  );
 }
 
-function ApproveDrawer({ req, user, users, teams, approveRequest, rejectRequest, undoApproval, onClose, notify }) {
+// `actingFor` — { name, canAct, signatureBlob }: an executive assistant deciding
+// on an executive's behalf. Same drawer, same buttons; `user` is then the
+// executive (whose turn it is), the signature previewed is the one the link
+// stamps, and nothing is offered without the right to approve on their behalf.
+function ApproveDrawer({ req, user, users, teams, approveRequest, rejectRequest, recommendChanges, undoApproval, onClose, notify, actingFor = null }) {
   const [file, setFile] = useState(null);
   // Same single-scroller rule as PreviewDrawer.
   useScrollLock();
@@ -1869,6 +2535,12 @@ function ApproveDrawer({ req, user, users, teams, approveRequest, rejectRequest,
   const [reason, setReason] = useState("");
   const [voiceBlob, setVoiceBlob] = useState(null);
   const [rejBusy, setRejBusy] = useState(false);
+  // HQHB: Approve · Reject · Recommend changes. Approve signs and finalises at
+  // once — there is no 1-hour window on this box.
+  const hqhb = isHqhbBox();
+  const [recOpen, setRecOpen] = useState(false);
+  const [recText, setRecText] = useState("");
+  const [recBusy, setRecBusy] = useState(false);
   const [previewing, setPreviewing] = useState(false);
   const [sigUrl, setSigUrl] = useState(null);
   const bodyRef = useRef(null);
@@ -1885,6 +2557,7 @@ function ApproveDrawer({ req, user, users, teams, approveRequest, rejectRequest,
   useEscapeKey(true, onClose);
   useEffect(() => {
     if (locked) { setFile(null); return; }
+    if (req.filesPurgedAt) return; // its storage period ended — nothing to load
     let url = null;
     (async () => {
       try {
@@ -1910,7 +2583,12 @@ function ApproveDrawer({ req, user, users, teams, approveRequest, rejectRequest,
   const [mySigs, setMySigs] = useState([]);
   const [sigId, setSigId] = useState(null);
   const [sigThumbs, setSigThumbs] = useState({});
+  // HQHB: stamp today's date (smaller, under the signature) when the requestor
+  // placed no date field for this signer. Opt-in, so it is a real choice.
+  const [addDate, setAddDate] = useState(false);
   useEffect(() => {
+    // On someone's behalf the link decides which image is stamped — no picker.
+    if (actingFor) return;
     let dead = false;
     const urls = [];
     (async () => {
@@ -1940,13 +2618,19 @@ function ApproveDrawer({ req, user, users, teams, approveRequest, rejectRequest,
     nextPendingUser = nextPendingSigner(req);
     if (nextPendingUser?.userId === user.id) mySlot = nextPendingUser;
   }
-  const canApprove = req.status === "pending" && (!isWorkflow || !!mySlot);
+  const canApprove = req.status === "pending" && (!isWorkflow || !!mySlot) && (!actingFor || actingFor.canAct);
+  // Offer "add date" only where it makes sense: HQHB, a PDF (dates are PDF-only),
+  // and no date field already placed for this signer by the requestor.
+  const noDateField = isWorkflow ? !((mySlot?.dateFields || []).length) : !((req.signerDateFields || []).length);
+  const showAddDate = user?.orgId === "hqhb" && !/\.xlsx?$/i.test(req.fileName || "") && noDateField;
 
   const enterPreview = async () => {
     try {
       // Preview with the CHOSEN signature, not blindly the default.
-      const url = (sigId && await api.mySignatureBlob(sigId)) || await api.getSignatureBlob(user.id);
-      if (!url) { notify("Could not load your signature", "error"); return; }
+      const url = actingFor
+        ? await actingFor.signatureBlob()
+        : (sigId && await api.mySignatureBlob(sigId)) || await api.getSignatureBlob(user.id);
+      if (!url) { notify(actingFor ? "No signature on file to stamp yet" : "Could not load your signature", "error"); return; }
       setSigUrl(url);
       setPreviewing(true);
     } catch { notify("Failed to load signature preview", "error"); }
@@ -1967,6 +2651,14 @@ function ApproveDrawer({ req, user, users, teams, approveRequest, rejectRequest,
   const markers = (previewing && sigUrl)
     ? baseMarkers.map(m => (!m.isDate && (isWorkflow ? m.highlight : true)) ? { ...m, signedDataUrl: sigUrl } : m)
     : baseMarkers;
+  // HRMS documents: the boxes are already where HRMS's signature lines are, so
+  // say so up front and take the signer straight to the first one.
+  const hrms = isHrmsContext(req.id);
+  const myBoxCount = markers.filter(m => m.highlight && !m.isDate).length;
+  const autoJumped = useRef(false);
+  // The sender's name: the HRMS account is not in the people list (it cannot
+  // sign in), so the request's own requestorName comes first.
+  const fromName = req.requestorName || users.find(u => u.id === req.requestorId)?.name;
 
   const jumpToSig = () => {
     // If the page containing the signature is already rendered, scroll to the
@@ -1998,6 +2690,14 @@ function ApproveDrawer({ req, user, users, teams, approveRequest, rejectRequest,
     bodyRef.current?.scrollTo({ top: bodyRef.current.scrollHeight, behavior: "smooth" });
   };
 
+  // Once the document has loaded, an HRMS signer lands on their first box.
+  useEffect(() => {
+    if (!hrms || !file || !canApprove || autoJumped.current || myBoxCount === 0) return;
+    autoJumped.current = true;
+    const t = setTimeout(jumpToSig, 700);
+    return () => clearTimeout(t);
+  }, [hrms, file, canApprove, myBoxCount]);
+
   return (
     <div className="fixed inset-0 z-40 flex items-stretch justify-end" style={{ backgroundColor: "rgba(15,26,46,.5)" }} onClick={onClose}>
       <div className="w-full max-w-4xl flex flex-col anim-in" style={{ backgroundColor: "var(--c-cream)" }} onClick={e => e.stopPropagation()}>
@@ -2011,7 +2711,8 @@ function ApproveDrawer({ req, user, users, teams, approveRequest, rejectRequest,
           <div className="min-w-0 flex-1">
             <div className="font-display text-base sm:text-xl truncate">{req.fileName}</div>
             <div className="text-[10px] sm:text-xs opacity-60 mt-0.5 truncate">
-              {teams.find(t => t.id === req.targetTeamId)?.name} · from {users.find(u => u.id === req.requestorId)?.name || "—"} · {fmt(req.createdAt)}
+              {actingFor && <span className="font-medium">On behalf of {actingFor.name} · </span>}
+              {teams.find(t => t.id === req.targetTeamId)?.name} · from {fromName || "—"} · {fmt(req.createdAt)}
             </div>
           </div>
           <div className="flex items-center gap-1 sm:gap-2 shrink-0">
@@ -2021,7 +2722,7 @@ function ApproveDrawer({ req, user, users, teams, approveRequest, rejectRequest,
                 request unless you raised it and it is fully signed — and the
                 server refuses the same download independently, so this is a
                 convenience, never the control. */}
-            {!locked && <DownloadBtn req={req} user={user} />}
+            {!locked && !req.filesPurgedAt && <DownloadBtn req={req} user={user} />}
             {canApprove && !locked && markers.length > 0 && (
               <button onClick={jumpToSig} className="btn-primary text-xs px-2 sm:px-3" title="Jump to signature zone"
                 style={{ backgroundColor: "#B8894A" }}>
@@ -2035,18 +2736,23 @@ function ApproveDrawer({ req, user, users, teams, approveRequest, rejectRequest,
 
         {/* ── Single scrollable body ── */}
         <div ref={bodyRef} className="flex-1 overflow-y-auto p-4 sm:p-6">
+          {hrms && canApprove && !locked && (
+            <HrmsSigningBanner boxes={myBoxCount} returning={isHrmsReturnDue(req.id)} onJump={jumpToSig} />
+          )}
           {isWorkflow && <WorkflowSummary req={req} teams={teams} />}
+          <RecommendationHistory recs={req.recommendations} requestorName={req.requestorName || users.find(u => u.id === req.requestorId)?.name} />
           {/* The requestor's note explains WHY they are asking, so it belongs
               before the document rather than after it — an approver should read
               the ask before they read the paperwork, not scroll past a document
               to find out what they were looking for. */}
           {req.note && (
             <div className="card p-4 text-sm mb-4">
-              <div className="text-xs tracking-wider uppercase opacity-50 mb-2">Note from {users.find(u => u.id === req.requestorId)?.name || "the requestor"}</div>
+              <div className="text-xs tracking-wider uppercase opacity-50 mb-2">Note from {fromName || "the requestor"}</div>
               <div style={{ whiteSpace: "pre-wrap" }}>{req.note}</div>
             </div>
           )}
-          {locked ? (
+          <SupportingDocs requestId={req.id} place="before" locked={locked || !!req.filesPurgedAt} />
+          {req.filesPurgedAt ? <RemovedDocument req={req} /> : locked ? (
             <div className="card p-8 text-center">
               <Lock size={20} className="mx-auto mb-2" style={{ color: "var(--c-gold)" }} />
               <div className="text-sm font-medium">This document is locked</div>
@@ -2057,6 +2763,7 @@ function ApproveDrawer({ req, user, users, teams, approveRequest, rejectRequest,
               <DocPreview file={file} markers={markers} styleMap={leaveStyles} fill />
             </Suspense>
           ) : <div className="text-sm opacity-50">Loading…</div>}
+          <SupportingDocs requestId={req.id} place="after" locked={locked || !!req.filesPurgedAt} />
         </div>
 
         {/* ── Pinned action bar(s) ── */}
@@ -2094,29 +2801,50 @@ function ApproveDrawer({ req, user, users, teams, approveRequest, rejectRequest,
                       ))}
                     </div>
                   )}
+                  {showAddDate && (
+                    <label className="flex items-center gap-2 text-xs cursor-pointer select-none"
+                      title="The requestor placed no date field — tick to stamp today's date, smaller, just under your signature">
+                      <input type="checkbox" checked={addDate} onChange={e => setAddDate(e.target.checked)} />
+                      <span>Add today's date below {actingFor ? "the" : "my"} signature</span>
+                    </label>
+                  )}
                 </div>
                 <div className="flex flex-wrap gap-2 sm:gap-3 shrink-0 justify-end">
                   <button className="btn-ghost" onClick={() => setPreviewing(false)}><ArrowLeft size={14} /> <span className="hidden sm:inline">Go </span>back</button>
-                  <button className="btn-primary" onClick={async () => { await approveRequest(req.id, true, sigId); onClose(); }}
-                    title="Sign and finalise the document immediately">
-                    <Zap size={14} /> Instant Approval
-                  </button>
-                  <button className="btn-primary" style={{ backgroundColor: "var(--c-forest)" }}
-                    onClick={async () => { await approveRequest(req.id, false, sigId); onClose(); }}
-                    title="Sign now — you keep 1 hour to withdraw or reject before it finalises">
-                    <Clock size={14} /> Enable 1hr Rejection Window
-                  </button>
+                  {hqhb ? (
+                    <button className="btn-primary" style={{ backgroundColor: "var(--c-forest)" }}
+                      onClick={async () => { await approveRequest(req.id, true, sigId, addDate); onClose(); }}
+                      title="Sign and finalise the document now">
+                      <CheckCircle size={14} /> Approve
+                    </button>
+                  ) : (
+                    <>
+                      <button className="btn-primary" onClick={async () => { await approveRequest(req.id, true, sigId, addDate); onClose(); }}
+                        title="Sign and finalise the document immediately">
+                        <Zap size={14} /> Instant Approval
+                      </button>
+                      <button className="btn-primary" style={{ backgroundColor: "var(--c-forest)" }}
+                        onClick={async () => { await approveRequest(req.id, false, sigId, addDate); onClose(); }}
+                        title="Sign now — you keep 1 hour to withdraw or reject before it finalises">
+                        <Clock size={14} /> Enable 1hr Rejection Window
+                      </button>
+                    </>
+                  )}
                 </div>
               </>
             ) : (
               <>
                 <div className="text-xs opacity-60 hidden sm:block">
-                  {isWorkflow
-                    ? "Your signature will be stamped at the highlighted position."
-                    : "Your signature will be stamped at the marked position."}
+                  {actingFor ? `${actingFor.name}'s signature` : "Your signature"} will be stamped at the {isWorkflow ? "highlighted" : "marked"} position.
                 </div>
-                <div className="flex gap-2 sm:gap-3 shrink-0 justify-end">
+                <div className="flex flex-wrap gap-2 sm:gap-3 shrink-0 justify-end">
                   <button className="btn-danger" onClick={() => setRejectOpen(true)}><XCircle size={14} /> Reject</button>
+                  {hqhb && recommendChanges && (
+                    <button className="btn-gold" onClick={() => setRecOpen(true)}
+                      title="Send it back to the requestor with what needs to change">
+                      <MessageSquare size={14} /> <span className="hidden sm:inline">Recommend changes</span><span className="sm:hidden">Changes</span>
+                    </button>
+                  )}
                   <button className="btn-primary" onClick={enterPreview}><Eye size={14} /> <span className="hidden sm:inline">Preview & </span>approve</button>
                 </div>
               </>
@@ -2126,10 +2854,10 @@ function ApproveDrawer({ req, user, users, teams, approveRequest, rejectRequest,
         {req.status === "pending" && isWorkflow && !mySlot && nextPendingUser && (
           <div className="shrink-0 px-6 py-4 border-t text-xs opacity-70 flex items-center gap-2"
             style={{ borderColor: "var(--c-ink-10)", backgroundColor: "var(--c-cream)" }}>
-            <Clock size={12} /> Awaiting signature from <span className="font-medium">{nextPendingUser.userName}</span> before it reaches you.
+            <Clock size={12} /> Awaiting signature from <span className="font-medium">{nextPendingUser.userName}</span> before it reaches {actingFor ? actingFor.name : "you"}.
           </div>
         )}
-        {pendingApproved && req.approverId === user.id && !req.instantApproval && (
+        {pendingApproved && undoApproval && req.approverId === user.id && !req.instantApproval && (
           <div className="shrink-0 px-6 py-4 border-t flex items-center justify-between gap-3" style={{ borderColor: "var(--c-ink-10)", backgroundColor: "var(--c-cream)" }}>
             <div className="text-xs opacity-70 flex items-center gap-2">
               <Clock size={12} /> You have until <span className="font-mono"><Countdown until={req.approvedAt + APPROVAL_WINDOW_MS} /></span> to change your mind.
@@ -2171,6 +2899,31 @@ function ApproveDrawer({ req, user, users, teams, approveRequest, rejectRequest,
           </div>
         </div>
       )}
+      {recOpen && (
+        // Same stopPropagation rule as the reject modal above.
+        <div className="fixed inset-0 z-50 flex items-center justify-center" style={{ backgroundColor: "rgba(15,26,46,.6)" }}
+          onClick={e => e.stopPropagation()}>
+          <div className="card p-6 max-w-md w-full m-4" style={{ backgroundColor: "var(--c-cream)" }} onClick={e => e.stopPropagation()}>
+            <div className="font-display text-2xl mb-2">Recommend changes</div>
+            <div className="text-sm opacity-60 mb-4">
+              It goes back to {req.requestorName || users.find(u => u.id === req.requestorId)?.name || "the requestor"} to revise. They can reply, add supporting documents{(req.workflow || []).some(st => st.signers.some(s => s.status === "signed")) ? "" : " or replace the document"}, and it returns to you.
+            </div>
+            <textarea rows={5} value={recText} onChange={e => setRecText(e.target.value)} className="w-full mb-4" maxLength={4000}
+              placeholder="What needs to change?" autoFocus />
+            <div className="flex justify-end gap-3">
+              <button className="btn-ghost" onClick={() => setRecOpen(false)} disabled={recBusy}>Cancel</button>
+              <button className="btn-primary" disabled={recBusy || !recText.trim()}
+                onClick={async () => {
+                  setRecBusy(true);
+                  try { if (await recommendChanges(req.id, recText.trim())) { setRecOpen(false); onClose(); } }
+                  finally { setRecBusy(false); }
+                }}>
+                <Send size={14} /> {recBusy ? "Sending…" : "Send back"}
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
       {locked && (
         <UnlockModal requestId={req.id}
           onUnlocked={() => setLocked(false)}
@@ -2180,7 +2933,7 @@ function ApproveDrawer({ req, user, users, teams, approveRequest, rejectRequest,
   );
 }
 
-function ApproverApproved({ items, back, users, teams, user, approveRequest, rejectRequest, undoApproval, notify }) {
+function ApproverApproved({ items, back, users, teams, user, approveRequest, rejectRequest, recommendChanges, undoApproval, notify }) {
   const [open, setOpen] = useState(null);
   // Items still inside MY 1-hour rejection window open the action drawer (with
   // Reject / Withdraw) — not the read-only preview — so the option is never lost.
@@ -2188,45 +2941,50 @@ function ApproverApproved({ items, back, users, teams, user, approveRequest, rej
   const act = items.find(r => r.id === actId);
   const inMyWindow = r => r.status === "approved_pending" && r.approverId === user.id && !r.instantApproval;
   return (
-    <div>
-      <BackHeader back={back} title="Approved requests" step={`${items.length} signed`} />
-      {items.length === 0 ? <Empty icon={Archive} text="No approved requests yet." /> : (
-        <div className="card mt-8 overflow-hidden">
-          {items.map((r, i) => (
-            <RequestRow key={r.id} r={r} teams={teams} users={users} i={i}
-              actions={(
-                <div className="flex flex-wrap gap-2">
-                  {inMyWindow(r) ? (
-                    <button className="btn-danger text-xs" onClick={() => setActId(r.id)}
-                      title="Still inside your 1-hour window — reject or withdraw">
-                      <XCircle size={12} /> Reject / Withdraw
-                    </button>
-                  ) : (
-                    <button className="btn-ghost text-xs" onClick={() => setOpen(r)}><Eye size={12} /> Preview</button>
-                  )}
-                  <DownloadBtn req={r} user={user} />
-                  <PrintBtn req={r} />
-                </div>
-              )} />
-          ))}
-        </div>
-      )}
+    <>
+      <FolderedList items={items} title="Approved requests" back={back} notify={notify}
+        // An approver's own screen: every document here is theirs, so the useful
+        // question is who raised it.
+        search={{ people: requestorOf, label: "Requested by" }}
+        emptyIcon={Archive} emptyText="No approved requests yet."
+        renderRow={(r, i, moveMenu, rowProps) => (
+          <RequestRow key={r.id} r={r} teams={teams} users={users} i={i} {...rowProps}
+            actions={(
+              <div className="flex flex-wrap gap-2">
+                {inMyWindow(r) ? (
+                  <button className="btn-danger text-xs" onClick={() => setActId(r.id)}
+                    title="Still inside your 1-hour window — reject or withdraw">
+                    <XCircle size={12} /> Reject / Withdraw
+                  </button>
+                ) : (
+                  <button className="btn-ghost text-xs" onClick={() => setOpen(r)}><Eye size={12} /> Preview</button>
+                )}
+                <DownloadBtn req={r} user={user} />
+                <PrintBtn req={r} />
+                {moveMenu}
+              </div>
+            )} />
+        )} />
       {open && <PreviewDrawer user={user} req={open} onClose={() => setOpen(null)} users={users} teams={teams} />}
       {act && <ApproveDrawer req={act} user={user} users={users} teams={teams}
-        approveRequest={approveRequest} rejectRequest={rejectRequest} undoApproval={undoApproval}
+        approveRequest={approveRequest} rejectRequest={rejectRequest} recommendChanges={recommendChanges} undoApproval={undoApproval}
         onClose={() => setActId(null)} notify={notify} />}
-    </div>
+    </>
   );
 }
 
 function ApproverRejected({ items, back, users, teams, user }) {
+  const search = useListSearch(items, { people: requestorOf, label: "Requested by" });
+  const pager = usePagination(search.visible);
   const [open, setOpen] = useState(null);
   return (
     <div>
       <BackHeader back={back} title="Rejected requests" step={`${items.length} rejected`} />
-      {items.length === 0 ? <Empty icon={FileX} text="No rejected requests." /> : (
+      {items.length > 0 && <ListSearchBar state={search} className="mt-5" />}
+      {items.length === 0 ? <Empty icon={FileX} text="No rejected requests." /> : search.visible.length === 0 ? <NoMatches onClear={search.clear} /> : (
+        <>
         <div className="card mt-8 overflow-hidden">
-          {items.map((r, i) => (
+          {pager.visible.map((r, i) => (
             <RequestRow key={r.id} r={r} teams={teams} users={users} i={i}
               actions={<button className="btn-ghost text-xs" onClick={() => setOpen(r)}><Eye size={12} /> Preview</button>}
               subtitle={(r.rejectReason || r.hasRejectVoice) && (
@@ -2237,6 +2995,8 @@ function ApproverRejected({ items, back, users, teams, user }) {
               )} />
           ))}
         </div>
+        <Pager state={pager} />
+      </>
       )}
       {open && <PreviewDrawer user={user} req={open} onClose={() => setOpen(null)} users={users} teams={teams} />}
     </div>
@@ -2291,6 +3051,8 @@ function AdminView(props) {
     back={() => { setDocsTeamId(null); setTab("home"); }} />;
   if (tab === "reports") return <AdminReports {...props} back={() => setTab("home")} />;
   if (tab === "emails") return <AdminEmails {...props} back={() => setTab("home")} />;
+  if (tab === "sign-register") return <AdminSignRegister notify={props.notify} back={() => setTab("home")} />;
+  if (tab === "issues") return <AdminIssues back={() => setTab("home")} />;
   if (tab === "registrations") return <AdminRegistrations {...props} back={() => setTab("home")} />;
   if (tab === "password-resets") return <AdminPasswordResets {...props} back={() => setTab("home")} />;
   if (tab === "duplicates") return <AdminDuplicates {...props} back={() => setTab("home")} />;
@@ -2305,6 +3067,9 @@ function AdminView(props) {
     { key: "documents", icon: FileText, title: "All documents", desc: "Download or audit every file, team-wise.", badge: requests.length },
     { key: "reports", icon: BarChart3, title: "Reports", desc: "Team-wise reporting, export to CSV." },
     { key: "emails", icon: Mail, title: "Email log", desc: "Inspect every notification sent by SignFlow.", badge: emails.length },
+    // HQHB: every signature's Sign Number — who signed, when, from where.
+    ...(isHqhbBox() ? [{ key: "sign-register", icon: Fingerprint, title: "Signature register", desc: "Trace any signature by its Sign Number — signer, time, address and file fingerprint.", color: "var(--c-gold)" }] : []),
+    { key: "issues", icon: Flag, title: "Reported issues", desc: "Everything submitted on the issues & enhancements form." },
     { key: "registrations", icon: UserPlus, title: "Registrations", desc: "Approve or reject new self-sign-up requests." },
     { key: "password-resets", icon: KeyRound, title: "Password resets", desc: "Approve users' password-reset requests." },
     { key: "duplicates", icon: Users, title: "Accounts review", desc: "oneAccess sign-ins + possible duplicate accounts.", badge: dupCount ?? undefined }
@@ -2794,10 +3559,11 @@ function OnboardTeam({ teams, users, saveTeams, saveUsers, refresh, notify, back
               Required columns: <span className="font-mono text-xs">name</span>, <span className="font-mono text-xs">email</span>. Optional: <span className="font-mono text-xs">role</span> (<span className="font-mono text-xs">requestor</span> / <span className="font-mono text-xs">approver</span>) — defaults to requestor.
             </div>
             <div className="flex flex-wrap items-center gap-3">
-              <label className="btn-primary cursor-pointer">
+              <FileDrop multiple={false} onFiles={fs => handleFile(asInputEvent(fs))} className="btn-primary cursor-pointer"
+                title="Choose a file, or drag it onto this button">
                 <Upload size={13} /> Choose file
                 <input type="file" accept=".xlsx,.xls,.csv,text/csv" className="hidden" onChange={handleFile} />
-              </label>
+              </FileDrop>
               <button className="btn-ghost" onClick={() => downloadTemplate("xlsx")}
                 title="Pre-filled Excel template with example rows">
                 <Download size={13} /> Download template
@@ -3437,7 +4203,10 @@ function BulkUserModal({ teams, onClose, onImport }) {
     <ModalShell title="Bulk upload users" onClose={onClose}>
       <div className="text-sm opacity-70 mb-3">Paste CSV text or upload a .csv file. Columns: <span className="font-mono text-xs">name,email,password,role,team,teams</span> (<code>teams</code> uses <code>|</code> to separate multiple team IDs; only for approvers).</div>
       <div className="text-xs opacity-60 mb-3 font-mono">Team IDs: {teams.map(t => `${t.id} = ${t.name}`).join(" · ")}</div>
-      <input type="file" accept=".csv,text/csv" onChange={importFile} className="mb-3 text-xs" />
+      <FileDrop as="div" multiple={false} onFiles={fs => importFile(asInputEvent(fs))} className="mb-3 p-2 rounded-md">
+        <input type="file" accept=".csv,text/csv" onChange={importFile} className="text-xs" />
+        <span className="text-xs opacity-50 ml-2">or drag the .csv here</span>
+      </FileDrop>
       <textarea rows={8} className="w-full font-mono text-xs" value={text} onChange={e => setText(e.target.value)} />
       <div className="mt-3 text-xs opacity-60">{parsed.length} row{parsed.length === 1 ? "" : "s"} ready to import.</div>
       <div className="flex justify-end gap-2 mt-5">
@@ -3515,6 +4284,33 @@ function AdminTeams({ teams, saveTeams, users, saveUsers, back, notify, onViewDo
 //   TEAM CARD — editable approvers + department members
 // ============================================================
 function TeamCard({ team, teams, users, onRemove, onChanged, onViewDocuments, notify }) {
+  // ---- renaming ----
+  // Everything else references a team by id, so a rename only changes the label
+  // — members, approvers and past requests are untouched. The server refuses the
+  // HOD team, whose name the Shz Saab dashboard looks up.
+  const [renaming, setRenaming] = useState(false);
+  const [draftName, setDraftName] = useState(team.name || "");
+  const [savingName, setSavingName] = useState(false);
+  const startRename = () => { setDraftName(team.name || ""); setRenaming(true); };
+  const cancelRename = () => { setRenaming(false); setDraftName(team.name || ""); };
+  const commitRename = async () => {
+    // onBlur fires again while the request is in flight, and once more after
+    // the input unmounts — guard both so one edit is one request.
+    if (savingName || !renaming) return;
+    const clean = draftName.trim();
+    if (!clean || clean === (team.name || "").trim()) { cancelRename(); return; }
+    setSavingName(true);
+    try {
+      await api.renameTeam(team.id, clean);
+      setRenaming(false);
+      notify(`Renamed to "${clean}"`, "success");
+      await onChanged();
+    } catch (e) {
+      notify(e.message || "Could not rename the team", "error");
+      cancelRename();
+    } finally { setSavingName(false); }
+  };
+
   const [addApproverOpen, setAddApproverOpen] = useState(false);
   const [addMemberOpen, setAddMemberOpen] = useState(false);
   const [approverQuery, setApproverQuery] = useState("");
@@ -3586,9 +4382,22 @@ function TeamCard({ team, teams, users, onRemove, onChanged, onViewDocuments, no
     <div className="card p-5">
       {/* Header */}
       <div className="flex justify-between items-start gap-2">
-        <div className="flex items-center gap-3 min-w-0">
+        <div className="flex items-center gap-3 min-w-0 flex-1">
           <Building2 size={18} className="shrink-0" />
-          <div className="font-display text-lg sm:text-xl truncate">{team.name}</div>
+          {renaming ? (
+            <input autoFocus value={draftName} disabled={savingName} maxLength={191}
+              onChange={e => setDraftName(e.target.value)}
+              onKeyDown={e => { if (e.key === "Enter") commitRename(); if (e.key === "Escape") cancelRename(); }}
+              onBlur={commitRename}
+              className="font-display text-lg sm:text-xl flex-1 min-w-0"
+              aria-label="Team name" />
+          ) : (
+            <>
+              <div className="font-display text-lg sm:text-xl truncate">{team.name}</div>
+              <button onClick={startRename} className="opacity-40 hover:opacity-100 shrink-0"
+                title="Rename this team"><Pencil size={13} /></button>
+            </>
+          )}
         </div>
         <div className="flex items-center gap-1 shrink-0">
           {onViewDocuments && (
@@ -3625,19 +4434,10 @@ function TeamCard({ team, teams, users, onRemove, onChanged, onViewDocuments, no
                     style={{ backgroundColor: "rgba(15,26,46,.06)" }}>{ROLE_LABELS[a.role] || a.role}</span>
                 )}
                 {!a.hasSignature && <span className="pill pill-rejected text-[10px] shrink-0">no sig</span>}
-                {/* Only an appointment can be revoked. A member signs for their
-                    own department by belonging to it, so the way to end that is
-                    to remove them below — offering an X here would look like it
-                    worked and change nothing. */}
-                {(a.appointedTeams || []).includes(team.id) ? (
-                  <button onClick={() => revoke(a.id, a.name)} disabled={busy === a.id}
-                    className="opacity-40 hover:opacity-100 text-xs" title="Revoke authority">
-                    {busy === a.id ? "…" : <X size={12} />}
-                  </button>
-                ) : (
-                  <span className="text-[9px] uppercase tracking-wider opacity-40 shrink-0"
-                    title="Signs for this department by belonging to it. Remove them from Department members to end that.">member</span>
-                )}
+                <button onClick={() => revoke(a.id, a.name)} disabled={busy === a.id}
+                  className="opacity-40 hover:opacity-100 text-xs" title="Revoke authority">
+                  {busy === a.id ? "…" : <X size={12} />}
+                </button>
               </div>
             ))}
           </div>
@@ -3801,7 +4601,10 @@ function BulkSignatureModal({ users, onClose, onDone }) {
   return (
     <ModalShell title="Bulk upload signatures" onClose={onClose}>
       <div className="text-sm opacity-70 mb-3">Name each image file as the user's email, e.g. <span className="font-mono text-xs">mufaddal.safdari@hqhb.in.png</span>. Supports PNG / JPG.</div>
-      <input type="file" accept="image/png,image/jpeg" multiple onChange={onFiles} className="text-xs mb-3" />
+      <FileDrop as="div" onFiles={fs => onFiles(asInputEvent(fs))} className="mb-3 p-2 rounded-md">
+        <input type="file" accept="image/png,image/jpeg" multiple onChange={onFiles} className="text-xs" />
+        <span className="text-xs opacity-50 ml-2">or drag the images here</span>
+      </FileDrop>
       <div className="max-h-72 overflow-auto">
         {pairs.map((p, i) => (
           <div key={i} className="flex items-center gap-3 py-2 border-b text-sm" style={{ borderColor: "rgba(15,26,46,.06)" }}>
@@ -4233,6 +5036,154 @@ function AdminEmails({ emails, back }) {
           <div className="text-xs font-mono opacity-60 mb-3">to {open.to} · {fmt(open.sentAt)}</div>
           {open.error && <div className="text-xs mb-3 p-3 rounded" style={{ backgroundColor: "rgba(155,44,44,.1)", color: "var(--c-rust-deep)" }}>SendGrid error: {open.error}</div>}
           <pre className="text-sm whitespace-pre-wrap" style={{ fontFamily: "'IBM Plex Sans', sans-serif" }}>{open.body}</pre>
+        </ModalShell>
+      )}
+    </div>
+  );
+}
+
+// ============================================================
+//   REPORTED ISSUES — what people submitted on the issues form
+//   ------------------------------------------------------------
+//   The form lives on reops; it hands each submission to SignFlow, which emails
+//   it out and keeps it here. This screen is the record: what was written, by
+//   whom, and whether the notification reached the inbox.
+//
+//   When nothing has arrived, the screen says whether that is because the hand-
+//   over is not connected yet or simply because nobody has reported anything —
+//   an empty list otherwise looks identical in both cases, and the difference is
+//   the whole question an administrator would be asking.
+// ============================================================
+// One screenshot or recording, fetched with the session and shown from memory.
+// Not <img src="/api/…?token=…">: a token in an address ends up in browser
+// history, in server logs and in anything that forwards a link.
+function IssueAttachment({ issueId, index, file }) {
+  const [url, setUrl] = useState(null);
+  const [err, setErr] = useState("");
+  useEffect(() => {
+    let revoke = null;
+    let cancelled = false;
+    api.fetch(`/api/issues/${issueId}/attachment/${index}`, { raw: true })
+      .then((res) => res.blob())
+      .then((blob) => {
+        if (cancelled) return;
+        revoke = URL.createObjectURL(blob);
+        setUrl(revoke);
+      })
+      .catch((e) => !cancelled && setErr(e.message || "Could not load this attachment"));
+    return () => { cancelled = true; if (revoke) URL.revokeObjectURL(revoke); };
+  }, [issueId, index]);
+
+  const isVideo = /^video\//.test(file.type || "");
+  return (
+    <div>
+      <div className="text-xs opacity-60 mb-1 flex items-center gap-2">
+        <span className="truncate">{file.name}</span>
+        <span className="opacity-60">{(file.size / 1048576).toFixed(1)} MB</span>
+        {url && <a href={url} download={file.name} className="underline opacity-70 hover:opacity-100 ml-auto">download</a>}
+      </div>
+      {err ? <div className="text-xs" style={{ color: "var(--c-rust-deep)" }}>{err}</div>
+        : !url ? <div className="text-xs opacity-50">Loading…</div>
+          : isVideo
+            ? <video src={url} controls preload="metadata" className="w-full rounded" style={{ maxHeight: 360, backgroundColor: "#000" }} />
+            : <img src={url} alt={file.name} className="w-full rounded" style={{ maxHeight: 360, objectFit: "contain", backgroundColor: "rgba(15,26,46,.05)" }} />}
+    </div>
+  );
+}
+
+function AdminIssues({ back }) {
+  const [state, setState] = useState({ loading: true, issues: [], reportTo: "", hookConfigured: false, error: "" });
+  const [open, setOpen] = useState(null);
+  const load = useCallback(() => {
+    setState(s => ({ ...s, loading: true }));
+    api.issueReports()
+      .then(r => setState({ loading: false, issues: r.issues || [], reportTo: r.reportTo || "", hookConfigured: !!r.hookConfigured, error: "" }))
+      .catch(e => setState(s => ({ ...s, loading: false, error: e.message || "Could not load the reports" })));
+  }, []);
+  useEffect(load, [load]);
+
+  const { loading, issues, reportTo, hookConfigured, error } = state;
+  return (
+    <div>
+      <BackHeader back={back} title="Reported issues" step={loading ? "loading…" : `${issues.length} received`} />
+
+      <div className="card p-4 mt-3 text-xs flex items-start gap-3" style={{ backgroundColor: "rgba(184,137,74,.1)" }}>
+        <AlertCircle size={14} className="mt-0.5 shrink-0" style={{ color: "var(--c-sand)" }} />
+        <div>
+          Everything reported through <strong>Report an issue</strong> lands here, and each one is emailed to <span className="font-mono">{reportTo}</span> as it arrives.
+          {hookConfigured && <> Submissions handed over by the issues form on reops arrive here too.</>}
+        </div>
+      </div>
+
+      {error && (
+        <div className="card p-4 mt-3 text-xs" style={{ color: "var(--c-rust-deep)" }}>{error}</div>
+      )}
+
+      <div className="flex items-center gap-3 mt-4">
+        <button className="btn-ghost text-xs" onClick={load} disabled={loading}>
+          <RefreshCw size={12} /> Refresh
+        </button>
+      </div>
+
+      <div className="card mt-3 overflow-hidden">
+        {loading ? (
+          <div className="p-10 text-center opacity-50 text-sm">Loading…</div>
+        ) : issues.length === 0 ? (
+          <div className="p-10 text-center opacity-50 text-sm">Nothing reported yet.</div>
+        ) : issues.map((r, i) => (
+          <button key={r.id} onClick={() => setOpen(r)}
+            className={`w-full text-left px-5 py-4 flex items-start gap-4 ${i > 0 ? "border-t" : ""}`}
+            style={{ borderColor: "rgba(15,26,46,.06)" }}>
+            <Flag size={15} className="opacity-50 mt-0.5" />
+            <div className="flex-1 min-w-0">
+              <div className="flex items-center justify-between gap-3">
+                <div className="font-medium text-sm truncate">{r.reporter_name || "Someone"}</div>
+                <div className="text-xs opacity-50 shrink-0">{fmtShort(Number(r.created_at))}</div>
+              </div>
+              <div className="text-xs opacity-70 mt-1 line-clamp-2" style={{ whiteSpace: "pre-wrap" }}>{r.message}</div>
+              <div className="text-xs mt-2 flex items-center gap-2 flex-wrap">
+                <span className={r.category === "enhancement" ? "pill pill-approved-pending" : "pill pill-rejected"}>
+                  {r.category === "enhancement" ? "enhancement" : "issue"}
+                </span>
+                {r.attachments?.length > 0 && (
+                  <span className="pill pill-pending">
+                    {r.attachments.length} {r.attachments.length === 1 ? "attachment" : "attachments"}
+                  </span>
+                )}
+                {r.reporter_email && <span className="opacity-50 font-mono">{r.reporter_email}</span>}
+                {r.org_id && <span className="opacity-40">{r.org_id}</span>}
+                {Number(r.emailed) ? <span className="pill pill-approved">emailed</span> : <span className="pill pill-pending">not emailed</span>}
+              </div>
+            </div>
+          </button>
+        ))}
+      </div>
+
+      {open && (
+        <ModalShell title={open.category === "enhancement" ? "Enhancement" : "Reported issue"} onClose={() => setOpen(null)}>
+          <div className="text-xs opacity-60 mb-3">
+            {open.reporter_name || "Someone"}
+            {open.reporter_email ? <> · <span className="font-mono">{open.reporter_email}</span></> : null}
+            {" · "}{fmt(Number(open.created_at))}
+          </div>
+          <pre className="text-sm whitespace-pre-wrap" style={{ fontFamily: "'IBM Plex Sans', sans-serif" }}>{open.message}</pre>
+
+          {/* What they attached, shown rather than merely listed: a screenshot
+              is the report, and making someone download it to see it wastes the
+              point of attaching one. */}
+          {open.attachments?.length > 0 && (
+            <div className="mt-4 grid gap-3">
+              {open.attachments.map((a, i) => (
+                <IssueAttachment key={i} issueId={open.id} index={i} file={a} />
+              ))}
+            </div>
+          )}
+
+          <div className="text-xs opacity-60 mt-4 grid gap-1">
+            {open.page && <div>Screen: <span className="font-mono">{open.page}</span></div>}
+            {open.org_id && <div>Organisation: {open.org_id}</div>}
+            <div>{Number(open.emailed) ? `Emailed to ${open.emailed_to}` : "The notification email did not go out — check the SendGrid log"}</div>
+          </div>
         </ModalShell>
       )}
     </div>

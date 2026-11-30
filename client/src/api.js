@@ -18,7 +18,8 @@ export const api = {
   // -------- low-level fetch --------
   async fetch(path, opts = {}) {
     const headers = { ...(opts.headers || {}) };
-    if (_token) headers.Authorization = `Bearer ${_token}`;
+    const sentToken = _token;
+    if (sentToken) headers.Authorization = `Bearer ${sentToken}`;
     if (opts.body && !(opts.body instanceof FormData) && !headers["Content-Type"]) {
       headers["Content-Type"] = "application/json";
     }
@@ -28,8 +29,13 @@ export const api = {
     // instead of treating it as session expiry.
     const isAuthRequest = path.startsWith("/api/auth/login");
     if (res.status === 401 && !isAuthRequest) {
-      _token = null; localStorage.removeItem(TOKEN_KEY);
-      _onLogout?.();
+      // Several requests fly at once on boot. Only the first 401 for the token
+      // still in use signs out and announces it — the rest, and any stragglers
+      // from a session already replaced by a fresh sign-in, stay quiet.
+      if (sentToken && _token === sentToken) {
+        _token = null; localStorage.removeItem(TOKEN_KEY);
+        _onLogout?.();
+      }
       throw Object.assign(new Error("Session expired"), { status: 401 });
     }
     if (!res.ok) {
@@ -102,7 +108,39 @@ export const api = {
   // -------- assistant acting on behalf --------
   assistExecutives() { return this.fetch("/api/assist/executives").then(r => r.executives); },
   assistRequests(executiveId) { return this.fetch(`/api/assist/${executiveId}/requests`); }, // { requests, scope }
-  assistApprove(executiveId, id) { return this.fetch(`/api/assist/${executiveId}/requests/${id}/approve`, { method: "POST" }); },
+  // instant / addDate: the same choices an approver makes in their own drawer.
+  assistApprove(executiveId, id, { instant, addDate } = {}) {
+    return this.fetch(`/api/assist/${executiveId}/requests/${id}/approve`, { method: "POST", body: JSON.stringify({ instant: !!instant, addDate: !!addDate }) });
+  },
+  assistReject(executiveId, id, reason, voice) {
+    const url = `/api/assist/${executiveId}/requests/${id}/reject`;
+    if (voice) {
+      const fd = new FormData();
+      fd.append("reason", reason || "");
+      fd.append("voice", voice, "voice-note");
+      return this.fetch(url, { method: "POST", body: fd });
+    }
+    return this.fetch(url, { method: "POST", body: JSON.stringify({ reason }) });
+  },
+  assistRecommend(executiveId, id, recommendation) {
+    return this.fetch(`/api/assist/${executiveId}/requests/${id}/recommend`, { method: "POST", body: JSON.stringify({ recommendation }) });
+  },
+  // The signature that would be stamped on the executive's behalf, for the preview.
+  async assistSignatureBlob(executiveId) {
+    const res = await this.fetch(`/api/assist/${executiveId}/signature-image`, { raw: true });
+    return URL.createObjectURL(await res.blob());
+  },
+  // HQHB Signature register (admin): search, and one Sign Number's full trace.
+  adminSignRegister({ q = "", limit = 50, offset = 0 } = {}) {
+    return this.fetch(`/api/admin/sign-register?q=${encodeURIComponent(q)}&limit=${limit}&offset=${offset}`);
+  },
+  adminSignNumber(signNo) { return this.fetch(`/api/admin/sign-register/${encodeURIComponent(signNo)}`); },
+  // What the executive was sent to read (Document flow review / CC), and the file.
+  assistForInfo(executiveId) { return this.fetch(`/api/assist/${executiveId}/for-info`).then(r => r.documents); },
+  async assistForInfoFileUrl(executiveId, documentId) {
+    const res = await this.fetch(`/api/assist/${executiveId}/for-info/${documentId}/file`, { raw: true });
+    return URL.createObjectURL(await res.blob());
+  },
   assistSetSignature(executiveId, dataUrl) { return this.fetch(`/api/assist/${executiveId}/signature`, { method: "PUT", body: JSON.stringify({ dataUrl }) }); },
   // -------- approve directly from the email (token-authenticated) --------
   emailApprovePreview(token) { return this.fetch("/api/email-approve/preview", { method: "POST", body: JSON.stringify({ token }) }); },
@@ -150,6 +188,10 @@ export const api = {
   // -------- teams --------
   listTeams() { return this.fetch("/api/teams").then(r => r.teams); },
   createTeam(name) { return this.fetch("/api/teams", { method: "POST", body: JSON.stringify({ name }) }); },
+  // Renaming is safe for everything that points at a team by id — members,
+  // approvers and past requests all do. The server refuses the HOD team, whose
+  // name the Shz Saab dashboard looks up.
+  renameTeam(id, name) { return this.fetch(`/api/teams/${id}`, { method: "PATCH", body: JSON.stringify({ name }) }); },
   deleteTeam(id) { return this.fetch(`/api/teams/${id}`, { method: "DELETE" }); },
   grantAuthority(teamId, userId) { return this.fetch(`/api/teams/${teamId}/authority/${userId}`, { method: "PUT" }); },
   revokeAuthority(teamId, userId) { return this.fetch(`/api/teams/${teamId}/authority/${userId}`, { method: "DELETE" }); },
@@ -263,17 +305,166 @@ export const api = {
     if (deferNotify) fd.append("deferNotify", "true");
     return this.fetch("/api/requests", { method: "POST", body: fd });
   },
+  // ---------- supporting documents that nobody signs (HQHB only) ----------
+  // A batch where only one document needs a signature sends the rest as these:
+  // they ride along on the signed document's request and the approver reads them
+  // to decide. The routes are absent (404) on any other organisation's box.
+  // sortOrder is the position the requestor arranged, relative to the document
+  // being signed: negative renders before it, positive after.
+  // opts.needsSignature + opts.boxes: a supporting PDF the approver signs with
+  // the same approval (added while a request is returned for changes).
+  addAttachment(requestId, file, sortOrder = 1, opts = {}) {
+    const fd = new FormData();
+    fd.append("file", file, file.name);
+    fd.append("sortOrder", String(sortOrder));
+    if (opts.needsSignature) {
+      fd.append("needsSignature", "true");
+      fd.append("boxes", JSON.stringify(opts.boxes || []));
+    }
+    return this.fetch(`/api/requests/${requestId}/attachments`, { method: "POST", body: fd });
+  },
+  attachments(requestId) {
+    return this.fetch(`/api/requests/${requestId}/attachments`).then(r => r.attachments || []);
+  },
+  removeAttachment(requestId, attachmentId) {
+    return this.fetch(`/api/requests/${requestId}/attachments/${attachmentId}`, { method: "DELETE" });
+  },
+  // An object URL, not a plain href: the route needs the bearer token, which a
+  // bare <a href> would not carry.
+  // signed: the copy stamped by the approval, once there is one.
+  async attachmentBlob(requestId, attachmentId, signed = false) {
+    const res = await this.fetch(`/api/requests/${requestId}/attachments/${attachmentId}/file${signed ? "?signed=1" : ""}`, { raw: true });
+    return URL.createObjectURL(await res.blob());
+  },
+  // ---------- What's new: which feature videos this user has been shown ----------
+  whatsNew() { return this.fetch("/api/whats-new"); },                       // { seen: [id], joinedAt }
+  markFeatureSeen(id) { return this.fetch("/api/whats-new/seen", { method: "POST", body: JSON.stringify({ id }) }); },
+  // ---------- "Recommend changes" (HQHB only) ----------
+  // The approver whose turn it is sends the request back with what to change.
+  recommendChanges(id, recommendation) {
+    return this.fetch(`/api/requests/${id}/recommend`, { method: "POST", body: JSON.stringify({ recommendation }) });
+  },
+  // The requestor sends it back to the same approver: a reply, and optionally a
+  // revised main document (only while nobody has signed) with the approver's
+  // boxes placed on it.
+  resubmitRequest(id, { reply, file, boxes } = {}) {
+    const fd = new FormData();
+    if (reply) fd.append("reply", reply);
+    if (file) fd.append("file", file, file.name);
+    if (file && boxes?.length) fd.append("boxes", JSON.stringify(boxes));
+    return this.fetch(`/api/requests/${id}/resubmit`, { method: "POST", body: fd });
+  },
   // After a deferred batch: one summary email per signer, every document named.
   notifyBatch(ids) {
     return this.fetch("/api/requests/notify-batch", { method: "POST", body: JSON.stringify({ ids }) });
   },
   searchUsers(q) { return this.fetch(`/api/users/search?q=${encodeURIComponent(q)}`).then(r => r.users); },
+
+  // -------- personal folders --------
+  folders() { return this.fetch("/api/folders"); },                                   // { folders, placements }
+  createFolder(name) { return this.fetch("/api/folders", { method: "POST", body: JSON.stringify({ name }) }).then(r => r.folder); },
+  renameFolder(id, name) { return this.fetch(`/api/folders/${id}`, { method: "PUT", body: JSON.stringify({ name }) }).then(r => r.folder); },
+  deleteFolder(id) { return this.fetch(`/api/folders/${id}`, { method: "DELETE" }); },
+  // folderId null = back to the main list
+  fileRequest(requestId, folderId) {
+    return this.fetch(`/api/folders/items/${requestId}`, { method: "PUT", body: JSON.stringify({ folderId }) });
+  },
+  // several at once; the server moves all of them or none
+  fileRequests(requestIds, folderId) {
+    return this.fetch("/api/folders/items", { method: "PUT", body: JSON.stringify({ requestIds, folderId }) });
+  },
+
+  // -------- executive-assistant document flow (HQHB only) --------
+  eaExecutives() { return this.fetch("/api/ea-flow/executives").then(r => r.executives); },
+  eaBoards() { return this.fetch("/api/ea-flow/boards").then(r => r.boards); },
+  eaCreateBoard(name) { return this.fetch("/api/ea-flow/boards", { method: "POST", body: JSON.stringify({ name }) }).then(r => r.board); },
+  eaRenameBoard(id, name) { return this.fetch(`/api/ea-flow/boards/${id}`, { method: "PUT", body: JSON.stringify({ name }) }).then(r => r.board); },
+  eaDeleteBoard(id) { return this.fetch(`/api/ea-flow/boards/${id}`, { method: "DELETE" }); },
+  eaAddStage(boardId, body) { return this.fetch(`/api/ea-flow/boards/${boardId}/stages`, { method: "POST", body: JSON.stringify(body) }).then(r => r.stage); },
+  eaUpdateStage(id, body) { return this.fetch(`/api/ea-flow/stages/${id}`, { method: "PUT", body: JSON.stringify(body) }).then(r => r.stage); },
+  eaDeleteStage(id) { return this.fetch(`/api/ea-flow/stages/${id}`, { method: "DELETE" }); },
+  eaOrderStages(boardId, stageIds) { return this.fetch(`/api/ea-flow/boards/${boardId}/stages/order`, { method: "PUT", body: JSON.stringify({ stageIds }) }).then(r => r.stages); },
+  eaDocuments(boardId) { return this.fetch(`/api/ea-flow/boards/${boardId}/documents`).then(r => r.documents); },
+  // stageId files the document straight into a stage other than the first;
+  // boxes are required when that stage asks for a signature, exactly as they
+  // are when moving a card into one.
+  eaAddDocument(boardId, { file, title, note, stageId, boxes }) {
+    const fd = new FormData();
+    fd.append("file", file, file.name);
+    if (title) fd.append("title", title);
+    if (note) fd.append("note", note);
+    if (stageId) fd.append("stageId", stageId);
+    if (boxes?.length) fd.append("boxes", JSON.stringify(boxes));
+    return this.fetch(`/api/ea-flow/boards/${boardId}/documents`, { method: "POST", body: fd }).then(r => r.document);
+  },
+  // The card's current bytes (the signed copy once signed), as a blob URL.
+  async eaDocumentFileUrl(id) {
+    const res = await this.fetch(`/api/ea-flow/documents/${id}/file`, { raw: true });
+    return URL.createObjectURL(await res.blob());
+  },
+  eaUpdateDocument(id, body) { return this.fetch(`/api/ea-flow/documents/${id}`, { method: "PUT", body: JSON.stringify(body) }).then(r => r.document); },
+  eaDeleteDocument(id) { return this.fetch(`/api/ea-flow/documents/${id}`, { method: "DELETE" }); },
+  // boxes are required when the destination is a signature stage
+  eaMove(id, { toStageId, boxes }) { return this.fetch(`/api/ea-flow/documents/${id}/move`, { method: "POST", body: JSON.stringify({ toStageId, boxes }) }).then(r => r.document); },
+  // Files for Senior Executive Management: what employees sent to my executives.
+  eaInbox() { return this.fetch("/api/ea-flow/inbox"); }, // { executives, items }
+  eaInboxToBoard(requestId, { boardId, stageId }) {
+    return this.fetch(`/api/ea-flow/inbox/${requestId}/board`, { method: "POST", body: JSON.stringify({ boardId, stageId }) }).then(r => r.document);
+  },
+  // Ask the signatory of the stage the card is already in.
+  eaSend(id, { boxes } = {}) { return this.fetch(`/api/ea-flow/documents/${id}/send`, { method: "POST", body: JSON.stringify({ boxes }) }).then(r => r.document); },
+  // Nudges only the people on this card's CC stage who have not opened it.
+  eaRemindCc(id) { return this.fetch(`/api/ea-flow/documents/${id}/cc-remind`, { method: "POST", body: "{}" }); },
+  // Share ONE document with people to read, without changing the board.
+  eaSendForReview(id, userIds) { return this.fetch(`/api/ea-flow/documents/${id}/review`, { method: "POST", body: JSON.stringify({ userIds }) }); },
+  // Replaces the whole signature layout: { stageId: [box, …] }.
+  eaPlanBoxes(id, boxesByStage) { return this.fetch(`/api/ea-flow/documents/${id}/planned-boxes`, { method: "PUT", body: JSON.stringify({ boxesByStage }) }); },
+  // Stamps the stage the card is on as approved. Answers with the stage that
+  // comes next, so the board can offer to move it on.
+  eaApprove(id) { return this.fetch(`/api/ea-flow/documents/${id}/approve`, { method: "POST", body: "{}" }); },
+  eaUnapprove(id) { return this.fetch(`/api/ea-flow/documents/${id}/approve`, { method: "DELETE" }).then(r => r.document); },
+  eaDashboard(boardId) { return this.fetch(`/api/ea-flow/boards/${boardId}/dashboard`); },
+
+  // -------- documents shared with ME for information (a CC stage) --------
+  // A separate API from ea-flow: the reader is an executive or approver, never
+  // the assistant whose board it came from.
+  ccForMe() { return this.fetch("/api/ea-cc").then(r => r.documents); },
+  async ccFileUrl(id) {
+    const res = await this.fetch(`/api/ea-cc/${id}/file`, { raw: true });
+    return URL.createObjectURL(await res.blob());
+  },
+  ccMarkSeen(id) { return this.fetch(`/api/ea-cc/${id}/seen`, { method: "POST", body: "{}" }); },
+  // The answer to a review or a held approval. The card is waiting on it.
+  ccSignOff(id) { return this.fetch(`/api/ea-cc/${id}/signoff`, { method: "POST", body: "{}" }); },
+
+  // -------- documents HRMS sent ME to sign --------
+  // 404 when the HRMS connection is off on this box; callers treat that as "none".
+  hrmsMine() { return this.fetch("/api/connect/hrms/mine"); },
+  hrmsReturn(requestId) { return this.fetch(`/api/connect/hrms/return/${encodeURIComponent(requestId)}`); },
+  // Issues submitted on the reops form and handed to us — admin only.
+  // Report a problem or suggest an improvement from inside the app.
+  reportIssue({ message, category, page, files }) {
+    // Multipart only when something is attached, so the plain case stays a
+    // plain JSON post.
+    if (!files || !files.length) {
+      return this.fetch("/api/issues", { method: "POST", body: JSON.stringify({ message, category, page }) });
+    }
+    const fd = new FormData();
+    fd.append("message", message);
+    if (category) fd.append("category", category);
+    if (page) fd.append("page", page);
+    for (const f of files) fd.append("files", f, f.name);
+    return this.fetch("/api/issues", { method: "POST", body: fd });
+  },
+  issueReports() { return this.fetch("/api/issues"); },
   // instant: true finalises immediately; false/omitted keeps the 1-hour
   // rejection window. The approver chooses at approval time.
-  approveRequest(id, instant, signatureId = null) {
+  // addDate (HQHB): when the requestor placed no date field, stamp today's date
+  // in a smaller box under the signature.
+  approveRequest(id, instant, signatureId = null, addDate = false) {
     return this.fetch(`/api/requests/${id}/approve`, {
       method: "POST",
-      body: JSON.stringify({ instant: !!instant, ...(signatureId ? { signatureId } : {}) }),
+      body: JSON.stringify({ instant: !!instant, ...(signatureId ? { signatureId } : {}), ...(addDate ? { addDate: true } : {}) }),
     });
   },
   batchApproveRequests(ids, instant) {
@@ -363,6 +554,31 @@ export const api = {
     const res = await this.fetch(`/api/requests/${id}/${kind}${download ? "?download=1" : ""}`, { raw: true });
     const blob = await res.blob();
     return URL.createObjectURL(blob);
+  },
+
+  // -------- "Send for Shz Saab Approval" (WAQF HOD tracking board) --------
+  // Forward one of my own fully-signed documents to the HOD, optional comment.
+  forwardForShz(requestId, comment) {
+    return this.fetch("/api/shz/forward", { method: "POST", body: JSON.stringify({ requestId, comment: comment || "" }) }).then(r => r.forward);
+  },
+  // HOD dashboard: everything sent for Shz Saab approval.
+  shzForwards() { return this.fetch("/api/shz/forwards").then(r => r.forwards); },
+  // Which of my documents have already been sent (requestId -> forwardedAt ms).
+  shzSent() { return this.fetch("/api/shz/sent").then(r => r.sent).catch(() => ({})); },
+  // { sent: {requestId: at}, manzuri: {requestId: {receivedAt, note, fileName, uploadedAt}} }
+  shzSentAll() { return this.fetch("/api/shz/sent").then(r => ({ sent: r.sent || {}, manzuri: r.manzuri || {} })).catch(() => ({ sent: {}, manzuri: {} })); },
+  // The Manzuri (Shz Saab's approval) is back: mark it received, optionally
+  // with the uploaded copy and a note. A later call can add/replace the file.
+  recordManzuri(requestId, { file, note } = {}) {
+    const fd = new FormData();
+    fd.append("received", "true");
+    if (file) fd.append("file", file, file.name);
+    if (note) fd.append("note", note);
+    return this.fetch(`/api/shz/manzuri/${requestId}`, { method: "POST", body: fd }).then(r => r.manzuri);
+  },
+  async manzuriBlob(requestId) {
+    const res = await this.fetch(`/api/shz/manzuri/${requestId}/file`, { raw: true });
+    return URL.createObjectURL(await res.blob());
   },
 
   // -------- confidential documents --------

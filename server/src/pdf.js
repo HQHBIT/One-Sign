@@ -86,6 +86,12 @@ export async function stampPdfMulti({ srcPath, stamps, outName }) {
 // memory, stamped here and re-encrypted before touching the disk, so a readable
 // copy never exists in the filesystem. stampPdfMulti is a thin wrapper over this
 // so both paths provably behave identically.
+// A stamp carrying `signNo` gets its small Sign Number tag.
+//
+// Nothing is ever ADDED to the document here beyond the signatures, their dates
+// and that tag. A fully signed document used to gain a Signature Audit Report
+// page; the owner asked for it gone (2026-11-02) and the whole trace now lives
+// in Admin → Signature register, which is the place to read it.
 export async function stampPdfMultiBytes({ srcBytes, stamps }) {
   const pdf = await PDFDocument.load(srcBytes);
   const font = await pdf.embedFont(StandardFonts.Helvetica);
@@ -121,10 +127,101 @@ export async function stampPdfMultiBytes({ srcBytes, stamps }) {
     // separately in its own date box.
     const sigImg = await embed(s.signaturePath, s.signatureBytes);
     page.drawImage(sigImg, fitContain(place, sigImg.width, sigImg.height));
+
+    // HQHB Sign Number: a small grey tag under the signature (and under a date
+    // sitting directly beneath it), naming the register entry and nothing more.
+    // The page's own size, rotation and the signature's aspect go with it, so
+    // the tag can sit under the INK rather than under the bounding box.
+    if (s.signNo) {
+      const { width: pageW, height: pageH } = page.getSize();
+      const box = signNoBox(s, stamps, {
+        pageW, pageH,
+        rotation: page.getRotation().angle,
+        signatureAspect: sigImg.height > 0 ? sigImg.width / sigImg.height : null,
+      });
+      drawTextInBox(page, font, signNoText(s.signNo), placeInRotatedPage(page, box),
+        { maxSize: 6, color: rgb(0.45, 0.48, 0.54) });
+    }
   }
 
   return await pdf.save();
 }
+
+// ---------- Sign Numbers (signRegister.js) ----------
+const IST = (ts) => new Date(Number(ts) || Date.now()).toLocaleString("en-IN", {
+  timeZone: "Asia/Kolkata", day: "2-digit", month: "short", year: "numeric", hour: "numeric", minute: "2-digit", hour12: true,
+});
+// The tag on the page is the NUMBER and nothing else (owner, 2026-11-02): the
+// line that also carried "Signed via SignFlow" and the timestamp ran a third of
+// the page wide and got in the document's way. Everything it used to say is in
+// Admin → Signature register, where there is room to read it; the page itself
+// only needs to point at the entry.
+export const signNoText = (signNo) => String(signNo ?? "");
+
+// Where that tag goes, in the app's %-coordinates (y measured from the top): a
+// small box tucked under the signature, no wider than it needs to be, pushed
+// below a date stamped right under the signature, and above the signature
+// instead when the page has no room left.
+//
+// It follows the INK, not the boxes (owner, 2026-11-02: "the space is too much,
+// it should be right below the signature"). Both boxes above it are bounding
+// boxes with their content centred inside: a signature is contain-fitted, so a
+// wide signature in a tall box leaves half the slack beneath it, and a date is
+// drawn centred in its own box too. Anchoring to the box bottoms therefore left
+// a gap as tall as that slack — on the owner's document, enough to push the tag
+// into the footer.
+//
+// `opts` carries what the page knows and the stamp does not: its size, its
+// rotation, and the signature image's aspect (width ÷ height). Without them
+// this falls back to the old box-bottom behaviour rather than guessing.
+export function signNoBox(s, stamps = [], opts = {}) {
+  const { pageW = 595.28, pageH = 841.89, signatureAspect = null, rotation = 0, dateMaxSize = 24 } = opts;
+  const page = s.page || 1;
+  const pct = (pt) => (pt / pageH) * 100;
+  // A rotated page swaps the box's own frame against the page's, so the slack
+  // below the ink no longer runs down the page. Left alone rather than
+  // mis-corrected: those pages keep the behaviour they have always had.
+  const upright = ((rotation % 360) + 360) % 360 === 0;
+
+  // Tall enough that the 6 pt number is not shrunk by drawTextInBox (it sizes
+  // text at 72% of the box), and no taller — the text is centred in this box,
+  // so every extra point of height is a point of gap above it.
+  const h = pct(8.6);
+
+  let bottom = Number(s.y) + Number(s.h);
+  if (upright && signatureAspect > 0) {
+    // fitContain centres the image: half the unused height sits below the ink.
+    const boxW = (Number(s.w) / 100) * pageW, boxH = (Number(s.h) / 100) * pageH;
+    const inkH = Math.min(boxH, boxW / signatureAspect);
+    bottom -= pct((boxH - inkH) / 2);
+  }
+  for (const d of stamps) {
+    if (d.type !== "date" || (d.page || 1) !== page) continue;
+    const overlapsX = d.x < s.x + s.w && d.x + d.w > s.x;
+    const justBelow = d.y >= s.y + s.h - 0.5 && d.y <= s.y + s.h + 6;
+    if (!overlapsX || !justBelow) continue;
+    let dateBottom = Number(d.y) + Number(d.h);
+    if (upright) {
+      // drawTextInBox centres the date in its box too, so its glyphs stop a
+      // baseline's worth above the bottom edge.
+      const dH = (Number(d.h) / 100) * pageH;
+      const size = Math.min(dH * 0.72, dateMaxSize);
+      dateBottom -= pct((dH - size) / 2 + size * 0.12);
+    }
+    bottom = Math.max(bottom, dateBottom);
+  }
+
+  // A hair of air, not a line of it.
+  let y = bottom + pct(1.2);
+  if (y + h > 99.5) y = Math.max(0, Number(s.y) - pct(1.2) - h);
+  // Wide enough for "SF-2026-000123" at 6.5pt and no wider, so the tag sits
+  // under the signature instead of spanning the page. It never grows past the
+  // signature's own width — a wide signature does not want a wide tag.
+  const w = Math.min(98, Math.max(Number(s.w), 13));
+  const x = Math.max(1, Math.min(Number(s.x) + Number(s.w) / 2 - w / 2, 99 - w));
+  return { page, x, y, w, h };
+}
+
 
 
 // Draws a date string centred in a placed box, auto-shrinking to fit. Shared by
@@ -133,9 +230,15 @@ export async function stampPdfMultiBytes({ srcBytes, stamps }) {
 // plus a rotate angle, so the date reads upright on rotated pages too. For a
 // /Rotate=0 page this reduces to the original centred, horizontal placement.
 function drawDateInBox(page, font, text, place) {
+  drawTextInBox(page, font, text, place);
+}
+
+// Text centred in a placed box, shrinking to fit the width; `maxSize` caps the
+// size (a Sign Number line stays small however tall its box), `color` tints it.
+function drawTextInBox(page, font, text, place, { maxSize = 24, color = rgb(0.1, 0.12, 0.2) } = {}) {
   if (!text) return;
   const { x, y, width, height, rotate } = place;
-  let size = Math.min(height * 0.72, 24);
+  let size = Math.min(height * 0.72, maxSize);
   const maxW = width * 0.96;
   while (size > 4 && font.widthOfTextAtSize(text, size) > maxW) size -= 0.5;
   const tw = font.widthOfTextAtSize(text, size);
@@ -149,7 +252,7 @@ function drawDateInBox(page, font, text, place) {
   page.drawText(text, {
     x: x + (lx * cos - ly * sin),
     y: y + (lx * sin + ly * cos),
-    size, font, rotate, color: rgb(0.1, 0.12, 0.2)
+    size, font, rotate, color
   });
 }
 

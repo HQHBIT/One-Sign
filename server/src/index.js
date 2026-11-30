@@ -5,11 +5,18 @@ import path from "path";
 import fs from "fs";
 import { fileURLToPath } from "url";
 import { initDb } from "./db.js";
+import { backfillRegister } from "./signRegister.js";
 import { startScheduler } from "./scheduler.js";
+import { startRetention } from "./retention.js";
+import { startDiskCachePruning } from "./diskCache.js";
+import { TOO_LARGE_MESSAGE } from "./uploadLimits.js";
 
 import authRoutes from "./routes/auth.js";
 import webauthnRoutes from "./routes/webauthn.js";
 import notificationsRoutes from "./routes/notifications.js";
+import issuesRoutes from "./routes/issues.js";
+import whatsNewRoutes from "./routes/whats-new.js";
+import foldersRoutes from "./routes/folders.js";
 import eventsRoutes from "./events.js";
 import workflowTemplatesRoutes from "./routes/workflow-templates.js";
 import usersRoutes from "./routes/users.js";
@@ -21,6 +28,13 @@ import passwordResetsRoutes from "./routes/password-resets.js";
 import executiveAssistantsRoutes from "./routes/executive-assistants.js";
 import assistRoutes from "./routes/assist.js";
 import emailApproveRoutes from "./routes/email-approve.js";
+import eaFlowRoutes from "./routes/ea-flow.js";
+import eaCcRoutes from "./routes/ea-cc.js";
+import shzRoutes from "./routes/shz.js";
+import attachmentsRoutes from "./routes/attachments.js";
+import verifyRoutes from "./routes/verify.js";
+import recommendationsRoutes from "./routes/recommendations.js";
+import hrmsConnectRoutes from "./routes/hrms-connect.js";
 // import expensesRoutes from "./routes/expenses.js"; // DISABLED: expense feature commented out
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
@@ -49,6 +63,10 @@ async function main() {
     console.error("  and that the MySQL server is running and reachable.\n");
     process.exit(1);
   }
+  // HQHB: number every signature made before Sign Numbers existed, oldest first,
+  // BEFORE the server takes a new one — so the register runs in signing order.
+  // Never fatal: a failure here must not keep the site down.
+  await backfillRegister().catch((e) => console.error("[sign-register] backfill failed:", e.message));
 
   const app = express();
   // One front proxy (nginx/Cloudflare) sits ahead of us, so trust exactly one
@@ -79,13 +97,23 @@ async function main() {
 
   app.get("/api/health", (req, res) => res.json({ ok: true, time: Date.now() }));
 
+  // Public on purpose: whoever receives a signed document can check its tag
+  // without an account. Rate-limited inside.
+  app.use("/api/verify", verifyRoutes);
   app.use("/api/auth", authRoutes);
   app.use("/api/webauthn", webauthnRoutes);
   app.use("/api/notifications", notificationsRoutes);
+  app.use("/api/issues", issuesRoutes);
+  app.use("/api/whats-new", whatsNewRoutes);
+  app.use("/api/folders", foldersRoutes);
   app.use("/api/events", eventsRoutes);
   app.use("/api/workflow-templates", workflowTemplatesRoutes);
   app.use("/api/users", usersRoutes);
   app.use("/api/teams", teamsRoutes);
+  // Mounted BEFORE requestsRoutes so /:id/attachments is matched here rather
+  // than falling through to a /:id route. HQHB only — 404 elsewhere.
+  app.use("/api/requests", attachmentsRoutes);
+  app.use("/api/requests", recommendationsRoutes); // "Recommend changes" — HQHB only
   app.use("/api/requests", requestsRoutes);
   // app.use("/api/expenses", expensesRoutes); // DISABLED: expense feature commented out
   app.use("/api/registrations", registrationsRoutes);
@@ -93,6 +121,13 @@ async function main() {
   app.use("/api/executive-assistants", executiveAssistantsRoutes);
   app.use("/api/assist", assistRoutes);
   app.use("/api/email-approve", emailApproveRoutes);
+  app.use("/api/ea-flow", eaFlowRoutes);        // absent on any deployment other than HQHB
+  // The reading side of a CC stage. A separate router because its callers are
+  // executives and approvers, not the assistant ea-flow is locked to.
+  app.use("/api/ea-cc", eaCcRoutes);
+  app.use("/api/shz", shzRoutes);               // "Send for Shz Saab Approval" — WAQF only
+  // HRMS sends approval files to be signed. 404 unless HRMS_CONNECT_SECRET is set.
+  app.use("/api/connect/hrms", hrmsConnectRoutes);
   app.use("/api", adminRoutes);
 
   // Serve built client assets in production
@@ -111,6 +146,11 @@ async function main() {
   }
 
   app.use((err, req, res, next) => {
+    // multer stopped an upload at the ceiling: a person's mistake, not a crash.
+    if (err?.code === "LIMIT_FILE_SIZE") {
+      if (res.headersSent) return next(err);
+      return res.status(413).json({ error: TOO_LARGE_MESSAGE });
+    }
     console.error("[error]", err);          // full detail stays server-side
     if (res.headersSent) return next(err);
     const status = err.status || 500;
@@ -139,6 +179,8 @@ async function main() {
     ];
     console.log(banner.join("\n"));
     startScheduler();
+    startRetention(); // HQHB storage periods by request type (retention.js)
+    startDiskCachePruning(); // remove disk copies the bucket verifiably holds (diskCache.js)
   });
 }
 

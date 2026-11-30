@@ -4,8 +4,8 @@ import crypto from "node:crypto";
 import { isEnabled as confidentialEnabled, keyStatus as confidentialKeyStatus } from "../confidential.js";
 import { queryOne, query, hydrateUser, execute, listOrganisations, getOrganisation } from "../db.js";
 import { signToken, authRequired } from "../auth.js";
+import { deploymentOrg } from "../org.js";
 import { sendEmail } from "../email.js";
-import { genTempPassword } from "./users.js";
 import { validateRegistration } from "../registrationValidation.js";
 import { rateLimit, byEmail } from "../ratelimit.js";
 
@@ -69,17 +69,31 @@ router.get("/config", async (req, res, next) => {
   } catch (e) { next(e); }
 });
 
+// The oneAccess door is open only when BOTH the server is configured for SSO
+// AND this deployment's organisation permits it. The organisation permission
+// (organisations.allow_oneaccess) used to be read only by /auth/config — a
+// display decision — so the endpoints that actually grant a session never
+// checked it, and an SSO token could be redeemed on an org that disabled SSO
+// (audit CV-02). This gate is enforced where authority is granted.
+async function oneAccessDoorOpen() {
+  if (!oneAccessEnabled()) return false;
+  const org = await getOrganisation(deploymentOrg());
+  return !!(org && org.active && org.allowOneAccess);
+}
+
 // Bounce the browser to the oneAccess login page (redirect=<slug>).
-router.get("/oneaccess/start", (req, res) => {
-  if (!oneAccessEnabled()) return res.status(404).json({ error: "oneAccess not configured" });
-  res.redirect(loginRedirectUrl());
+router.get("/oneaccess/start", async (req, res, next) => {
+  try {
+    if (!(await oneAccessDoorOpen())) return res.status(404).json({ error: "oneAccess not configured" });
+    res.redirect(loginRedirectUrl());
+  } catch (e) { next(e); }
 });
 
 // SSO landing: oneAccess redirects the user back with ?token=<access_jwt>; the SPA
 // posts it here. We verify it locally, mirror the user, and issue a SignFlow session.
 router.post("/oneaccess/callback", async (req, res, next) => {
   try {
-    if (!oneAccessEnabled()) return res.status(404).json({ error: "oneAccess not configured" });
+    if (!(await oneAccessDoorOpen())) return res.status(404).json({ error: "oneAccess not configured" });
     const token = String(req.body?.token || "").trim();
     if (!token) return res.status(400).json({ error: "Missing token" });
 
@@ -125,7 +139,7 @@ export async function resolveTeamIdForDepartment(dept) {
   const match = teams.find((t) => normDept(t.name) === target);
   if (match) return match.id;
   const id = "t_oa_" + Date.now().toString(36) + Math.random().toString(36).slice(2, 6);
-  await execute("INSERT INTO teams (id, name, created_at, org_id) VALUES (?, ?, ?, 'hqhb')", [id, raw, Date.now()]);
+  await execute("INSERT INTO teams (id, name, created_at, org_id) VALUES (?, ?, ?, ?)", [id, raw, Date.now(), deploymentOrg()]);
   return id;
 }
 
@@ -182,10 +196,11 @@ export async function upsertOneAccessUser({ its, email, emails, name, department
   const safeEmail = email || (its ? `${its}@oneaccess.local` : `${id}@oneaccess.local`);
   const role = "requestor"; // oneAccess users are never admins — admin access is email/password only
   await execute(
-    // org_id pinned to 'hqhb': oneAccess is offered by HQHB alone, so an SSO
-    // login must never create an account in another organisation.
-    "INSERT INTO users (id, email, password_hash, name, role, its_id, department, team_id, jamaat, jamiaat, auth_provider, work_email_set, created_at, org_id) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'oneaccess', 0, ?, 'hqhb')",
-    [id, safeEmail, randomHash, name, role, its || null, dept || null, teamId, jam || null, jamia || null, Date.now()]
+    // org_id is this deployment's organisation. SSO is reachable only where the
+    // organisation permits it (see oneAccessDoorOpen), so an SSO login creates
+    // an account in the box's own organisation and never in another one.
+    "INSERT INTO users (id, email, password_hash, name, role, its_id, department, team_id, jamaat, jamiaat, auth_provider, work_email_set, created_at, org_id) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'oneaccess', 0, ?, ?)",
+    [id, safeEmail, randomHash, name, role, its || null, dept || null, teamId, jam || null, jamia || null, Date.now(), deploymentOrg()]
   );
   return await queryOne("SELECT * FROM users WHERE id = ?", [id]);
 }
@@ -306,35 +321,19 @@ router.post("/change-password", authRequired, async (req, res, next) => {
 
 // ---------- public: forgot password ----------
 // POST /api/auth/forgot-password  body: { email }
-// User-initiated reset. Generates a fresh temp password, hashes it, and emails
-// the plaintext. Intentionally returns the same 200 response whether the email
-// exists or not — this prevents account enumeration via response timing /
-// response shape. Logs server-side either way for the admin's email log.
+// Legacy entry point, kept so an old bookmark or client still works — but it
+// NEVER touches a credential. It used to overwrite the account's password on
+// request and mail the new one, which let anyone who knew a colleague's address
+// lock them out at will (audit 2026-09, finding
+// forgot-password-rotates-credential-before-mailbox-proof). It now starts the
+// same mailed-code flow as /forgot-password/send-otp; the password changes only
+// in /forgot-password/verify-otp, once the code has been proved. Same uniform
+// { ok: true } whether or not the address exists.
 router.post("/forgot-password", otpLimit, async (req, res, next) => {
   try {
-    const { email } = req.body || {};
-    if (!email || typeof email !== "string") {
-      return res.status(400).json({ error: "Email required" });
-    }
-    const row = await queryOne(
-      "SELECT * FROM users WHERE LOWER(email) = LOWER(?)",
-      [email.trim()]
-    );
-    if (row) {
-      const password = genTempPassword();
-      const hash = bcrypt.hashSync(password, 10);
-      await execute(
-        "UPDATE users SET password_hash = ?, last_temp_password = ?, last_temp_password_at = ? WHERE id = ?",
-        [hash, password, Date.now(), row.id]
-      );
-      const signInUrl = req.protocol + "://" + req.get("host");
-      await sendEmail({
-        to: row.email,
-        template: "reset_password",
-        ctx: { name: row.name, email: row.email, password, signInUrl, byAdmin: false }
-      });
-    }
-    // Always return ok: true — don't leak whether the email exists.
+    const email = String(req.body?.email || "").trim().toLowerCase();
+    if (!/^[^@\s]+@[^@\s]+\.[^@\s]+$/.test(email)) return res.status(400).json({ error: "A valid email is required" });
+    await startPasswordOtp(email);
     res.json({ ok: true });
   } catch (e) { next(e); }
 });
@@ -411,25 +410,30 @@ router.post("/forgot-password/send-otp", otpLimit, async (req, res, next) => {
   try {
     const email = String(req.body?.email || "").trim().toLowerCase();
     if (!/^[^@\s]+@[^@\s]+\.[^@\s]+$/.test(email)) return res.status(400).json({ error: "A valid email is required" });
-    const user = await queryOne("SELECT id, name, email, active FROM users WHERE LOWER(email) = ?", [email]);
-    if (user && (user.active == null || Number(user.active) === 1)) {
-      const now = Date.now();
-      const recent = await queryOne("SELECT created_at FROM password_otps WHERE email = ? ORDER BY created_at DESC LIMIT 1", [email]);
-      if (!recent || now - Number(recent.created_at) > 45000) {
-        const code = String(crypto.randomInt(100000, 1000000)); // cryptographically-random 6 digits
-        const hash = bcrypt.hashSync(code, 10);
-        const id = "otp_" + now.toString(36) + "_" + Math.random().toString(36).slice(2, 7);
-        await execute("DELETE FROM password_otps WHERE email = ?", [email]); // one live code per email
-        await execute(
-          "INSERT INTO password_otps (id, email, otp_hash, expires_at, attempts, used, created_at) VALUES (?, ?, ?, ?, 0, 0, ?)",
-          [id, email, hash, now + 10 * 60 * 1000, now]
-        );
-        await sendEmail({ to: user.email, template: "password_otp", ctx: { name: user.name, otp: code, minutes: 10 } });
-      }
-    }
+    await startPasswordOtp(email);
     res.json({ ok: true });
   } catch (e) { next(e); }
 });
+
+// Mails a fresh code to an active account with this (lower-cased) address and
+// does nothing at all otherwise — no users row is touched on this path. Shared
+// by /forgot-password and /forgot-password/send-otp so both doors behave alike.
+async function startPasswordOtp(email) {
+  const user = await queryOne("SELECT id, name, email, active FROM users WHERE LOWER(email) = ?", [email]);
+  if (!user || !(user.active == null || Number(user.active) === 1)) return;
+  const now = Date.now();
+  const recent = await queryOne("SELECT created_at FROM password_otps WHERE email = ? ORDER BY created_at DESC LIMIT 1", [email]);
+  if (recent && now - Number(recent.created_at) <= 45000) return;
+  const code = String(crypto.randomInt(100000, 1000000)); // cryptographically-random 6 digits
+  const hash = bcrypt.hashSync(code, 10);
+  const id = "otp_" + now.toString(36) + "_" + Math.random().toString(36).slice(2, 7);
+  await execute("DELETE FROM password_otps WHERE email = ?", [email]); // one live code per email
+  await execute(
+    "INSERT INTO password_otps (id, email, otp_hash, expires_at, attempts, used, created_at) VALUES (?, ?, ?, ?, 0, 0, ?)",
+    [id, email, hash, now + 10 * 60 * 1000, now]
+  );
+  await sendEmail({ to: user.email, template: "password_otp", ctx: { name: user.name, otp: code, minutes: 10 } });
+}
 
 // POST /api/auth/forgot-password/verify-otp  body: { email, otp, newPassword }
 // Verifies the code and sets the new password immediately. The self-chosen password

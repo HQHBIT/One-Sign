@@ -7,6 +7,8 @@ import { getPool, query, queryOne, execute, hydrateRequest } from "../db.js";
 import { authRequired, requireRole, isSigner, SIGNER_ROLES, signActionToken } from "../auth.js";
 import { sendEmail } from "../email.js";
 import { notifyUser } from "../notify.js";
+import { notifyRouteOfCompletion } from "../workflowComplete.js";
+import { assignSignNo, releaseSignNo, signNumbersFor, recordDocHash, signNumbersOn, recordOriginalHash } from "../signRegister.js";
 import { stampPdfMultiBytes, bakeOrientation, bakeUniformRotation, applySelfMarks } from "../pdf.js";
 import { signXlsxBuffer } from "../xlsx-sign.js";
 import {
@@ -16,6 +18,16 @@ import {
 import { readStored, writeStored } from "../filestore.js";
 import { rotateMarker90CW } from "../pdf-rotation.js";
 import { pingUser, pingAdmins } from "../events.js";
+import { deploymentOrg } from "../org.js";
+import { canSeeForward } from "./shz.js";
+import { allowedTypesFor, retentionDaysFor, removedBody } from "../retention.js";
+
+// The storage period stamped on a new request (HQHB; NULL = kept indefinitely).
+// Written by the INSERT itself: two of the three inserts run inside a
+// transaction, and a separate UPDATE on another connection would wait on the
+// uncommitted row until the lock timed out.
+const retentionFor = (requestType) => retentionDaysFor(deploymentOrg(), requestType);
+import { UPLOAD_CEILING_BYTES, uploadSizeError } from "../uploadLimits.js";
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const DOC_DIR = path.join(__dirname, "..", "..", "uploads", "documents");
@@ -45,18 +57,10 @@ const uid = (p = "req") => `${p}_${Date.now().toString(36)}_${Math.random().toSt
 const APPROVAL_WINDOW_MS = parseInt(process.env.APPROVAL_WINDOW_MS || "3600000", 10);
 const REMINDER_COOLDOWN_MS = 24 * 60 * 60 * 1000;
 
-// Deliberately ABOVE the 20 MB the client enforces. The user-facing limit should
-// be the one the browser checks, before anything is sent — a server ceiling set
-// to the same number turns a borderline file into a rejection that arrives only
-// after the whole upload has been waited for, and multipart framing means "20 MB
-// file" is not exactly 20 MB on the wire. The headroom keeps this a backstop
-// against a caller that ignores the UI, rather than a second limit users meet.
-//
-// nginx client_max_body_size on each box must exceed this again, or nginx
-// refuses the body before any of it reaches here.
+// Ceiling above the per-type limits; uploadSizeError() is the real rule.
 const upload = multer({
   storage: multer.memoryStorage(),
-  limits: { fileSize: 22 * 1024 * 1024 }
+  limits: { fileSize: UPLOAD_CEILING_BYTES }
 });
 
 function parseOrientation(raw) {
@@ -126,6 +130,29 @@ function dateStampsFor(fields, signedAtMs) {
   }));
 }
 
+// HQHB: when the requestor placed NO date field for a signer, the approver may
+// ask for one at signing time ({ addDate: true }). It is stamped automatically
+// directly under each signature box, in a box 3/8 of the signature's height —
+// the same proportion as the requestor's standard date field (6 mm against a
+// 16 mm signature) — so the date reads clearly smaller than the signature.
+// The fields are PERSISTED into the signer's date-field column rather than
+// stamped once: a workflow rebuilds the signed PDF from the original on every
+// signature, so a one-off stamp would vanish the moment the next signer signed.
+function wantsDate(req) {
+  const v = req.body?.addDate;
+  return (v === true || v === "true" || v === 1 || v === "1") && deploymentOrg() === "hqhb";
+}
+const AUTO_DATE_RATIO = 0.375; // date box height as a fraction of the signature box
+const AUTO_DATE_GAP = 0.4;     // gap between signature and date, in % of page height
+export function autoDateFieldsBelow(boxes) {
+  return (boxes || []).map(b => {
+    const h = Math.max(1, Number(b.h) * AUTO_DATE_RATIO);
+    let y = Number(b.y) + Number(b.h) + AUTO_DATE_GAP;
+    if (y + h > 100) y = Math.max(0, Number(b.y) - AUTO_DATE_GAP - h); // no room below → sit above
+    return { page: b.page || 1, x: Number(b.x), y, w: Number(b.w), h };
+  });
+}
+
 // A signer's signature box(es): the stored multi-box list (boxes_json) if present,
 // else the single legacy marker column. One signer may sign in several spots — each
 // box gets stamped with the same signer's signature.
@@ -154,7 +181,7 @@ const UNLOCK_MAX_ISSUES = 5;
 const UNLOCK_ISSUE_WINDOW_MS = 15 * 60_000;
 
 // Records the ACT of access — never any content.
-async function logAccess(req, requestId, action) {
+export async function logAccess(req, requestId, action) {
   try {
     await execute(
       "INSERT INTO confidential_access_log (request_id, user_id, action, at, ip) VALUES (?, ?, ?, ?, ?)",
@@ -167,7 +194,7 @@ async function logAccess(req, requestId, action) {
 // anyone who is not on the route (in practice: the IT Admin, who keeps
 // operational visibility of status and participants) the name and note are
 // stripped. Applied once, here, so there is a single place to audit.
-function redactConfidential(hydrated, row, user) {
+export function redactConfidential(hydrated, row, user) {
   if (!row.confidential) return hydrated;
   const onRoute = user.id === row.requestor_id
     || user.id === row.approver_id
@@ -177,7 +204,8 @@ function redactConfidential(hydrated, row, user) {
     || (!!row.target_team_id && (user.signingAuthorityTeams || []).includes(row.target_team_id))
     || (hydrated.workflow || []).some(st => (st.signers || []).some(s => s.userId === user.id));
   if (onRoute) return hydrated;
-  return { ...hydrated, fileName: "Confidential document", note: "", marker: null };
+  // The recommendation rounds describe the content too, so they go with it.
+  return { ...hydrated, fileName: "Confidential document", note: "", marker: null, recommendations: [] };
 }
 
 // null when the viewer may proceed; otherwise the JSON body to return with 403.
@@ -197,7 +225,7 @@ function redactConfidential(hydrated, row, user) {
 const UNLOCK_REQUIRED =
   String(process.env.CONFIDENTIAL_UNLOCK_REQUIRED ?? "true").trim().toLowerCase() === "true";
 
-async function requireUnlocked(req, row) {
+export async function requireUnlocked(req, row) {
   if (!UNLOCK_REQUIRED) return null;
   const live = await queryOne(
     `SELECT 1 AS ok FROM confidential_unlocks
@@ -211,9 +239,14 @@ async function requireUnlocked(req, row) {
 // Confidential documents stay in memory end to end — decrypt, stamp, re-encrypt
 // — so a readable copy never exists on disk. Every signing path goes through
 // here, so none of them can forget.
+// Nothing is added to the document but the signatures, their dates and the
+// small Sign Number tag. The fully signed PDF used to gain an audit page; it
+// was removed (owner, 2026-11-02) and the trace lives in the register, so the
+// original's fingerprint is written there instead of printed.
 async function stampAndStore({ row, stamps }) {
   const srcBytes = await readStored("documents", row.file_path);
   const isPdf = row.file_type === "pdf";
+  await recordOriginalHash(row.id, srcBytes);
   const outBytes = isPdf
     ? Buffer.from(await stampPdfMultiBytes({ srcBytes, stamps }))
     // Excel embeds signature images only — date fields are PDF-only.
@@ -222,57 +255,49 @@ async function stampAndStore({ row, stamps }) {
   // Returns a bucket key once the object-storage copy has been read back and
   // verified, otherwise the bare filename. Either way the disk copy exists, so
   // readStored can always fall back to it.
-  return await writeStored("signed", outName, sealIfConfidential(outBytes, row.confidential),
+  const stored = await writeStored("signed", outName, sealIfConfidential(outBytes, row.confidential),
     { contentType: isPdf ? "application/pdf" : "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet" });
+  await recordDocHash(row.id, outBytes);
+  return stored;
+}
+
+// HQHB "Recommend changes": supporting documents the requestor marked as needing
+// a signature are signed by the SAME approval that approves the main document.
+// Called inside every approval path's stamping try-block, so a failure here
+// fails the approval exactly as a main-document stamping failure does. Once
+// signed, an attachment is never re-stamped by a later signer.
+async function stampSignedAttachments({ row, user, sig, signedAt }) {
+  const atts = await query(
+    "SELECT * FROM request_attachments WHERE request_id = ? AND needs_signature = 1 AND signed_at IS NULL",
+    [row.id]
+  );
+  for (const att of atts) {
+    let boxes = [];
+    try { boxes = JSON.parse(att.boxes_json || "[]"); } catch { boxes = []; }
+    if (!Array.isArray(boxes) || !boxes.length || att.file_type !== "pdf") continue;
+    const srcBytes = await readStored("documents", att.file_path);
+    const out = Buffer.from(await stampPdfMultiBytes({
+      srcBytes,
+      stamps: boxes.map(b => ({ ...sig, page: b.page || 1, x: Number(b.x), y: Number(b.y), w: Number(b.w), h: Number(b.h), signerName: user.name, signedAt })),
+    }));
+    const conf = Number(att.confidential) ? 1 : 0;
+    const stored = await writeStored("signed", storedNameFor(`${att.id}.signed.pdf`, conf),
+      sealIfConfidential(out, conf), { contentType: "application/pdf" });
+    await execute(
+      "UPDATE request_attachments SET signed_file_path = ?, signed_at = ?, signed_by = ? WHERE id = ?",
+      [stored, signedAt, user.id, att.id]
+    );
+  }
 }
 
 // ============================================================
 //   list (role-scoped)
 // ============================================================
-// May this user sign for this team?
-//
-// A row in signing_authority used to be the only answer. That made a department
-// with members and no appointed approver a dead end, and — reported on HQHB —
-// left a department of twenty-three members unable to act on their own work
-// because a single person had been appointed. Belonging to a department now
-// confers the same right as being appointed to it.
-//
-// Appointment still means something, and is still the only way to put someone
-// on a team they are not a member of. Revoking it no longer removes a member's
-// right to their OWN department, which is deliberate: that right comes from
-// membership, and the way to end it is to move them out of the department.
-//
-// Inactive users are excluded here, as they are everywhere else that authority
-// is decided — a deactivated account must not sign.
-const maySignForTeam = (userId, teamId) => queryOne(
-  `SELECT 1 AS ok FROM users u
-    WHERE u.id = ? AND u.active = 1
-      AND (u.team_id = ?
-           OR EXISTS (SELECT 1 FROM signing_authority sa
-                       WHERE sa.user_id = u.id AND sa.team_id = ?))`,
-  [userId, teamId, teamId]);
-
-// Whether a signer receives the whole board or only their own routes.
-//
-// Briefly defaulted ON, at the owner's request, after an approver on none of a
-// box's three routes saw an empty console. In production the trade did not hold:
-// it let every signer read the name, the requestor and the count of every
-// document in the organisation, which is far more than anyone needs in order to
-// do their own work. Back OFF — a person sees what was sent to them and what
-// they sent.
-//
-// The switch stays, because the original complaint was real. A box where an
-// empty console is the bigger problem can set APPROVER_SEES_ALL_REQUESTS=true
-// without a deploy — but note that it applies to EVERY signer on that box, not
-// to a chosen few.
-const APPROVERS_SEE_ALL =
-  String(process.env.APPROVER_SEES_ALL_REQUESTS ?? "false").trim().toLowerCase() === "true";
-
 router.get("/", authRequired, async (req, res, next) => {
   try {
     const u = req.user;
     let rows;
-    if (u.role === "admin" || (isSigner(u.role) && APPROVERS_SEE_ALL)) {
+    if (u.role === "admin") {
       rows = await query("SELECT * FROM requests ORDER BY created_at DESC");
     } else {
       // Everyone else, regardless of role: requests they RAISED, requests where
@@ -288,11 +313,10 @@ router.get("/", authRequired, async (req, res, next) => {
            OR sg.user_id = ?
            OR (r.status = 'pending'
                AND r.target_team_id IS NOT NULL
-               AND (EXISTS (SELECT 1 FROM signing_authority sa WHERE sa.user_id = ? AND sa.team_id = r.target_team_id)
-                    -- Belonging to the department counts, exactly as it does in
-                    -- maySignForTeam. The two must agree, or a member is shown
-                    -- work they cannot act on, or can act on work never shown.
-                    OR EXISTS (SELECT 1 FROM users mu WHERE mu.id = ? AND mu.team_id = r.target_team_id)))
+               AND EXISTS (SELECT 1 FROM signing_authority sa WHERE sa.user_id = ? AND sa.team_id = r.target_team_id))
+           -- An approver who sent a document back for changes keeps sight of it
+           -- while it is with the requestor (HQHB "Recommend changes").
+           OR EXISTS (SELECT 1 FROM request_recommendations rr WHERE rr.request_id = r.id AND rr.requested_by = ?)
         ORDER BY r.created_at DESC
       `, [u.id, u.id, u.id, u.id, u.id]);
     }
@@ -311,6 +335,8 @@ router.post("/self-sign", authRequired, upload.single("file"), async (req, res, 
   try {
     const file = req.file;
     if (!file) return res.status(400).json({ error: "No file uploaded" });
+    const tooBig = uploadSizeError(file);
+    if (tooBig) return res.status(413).json({ error: tooBig });
     const ext = (file.originalname.split(".").pop() || "").toLowerCase();
     if (!["pdf", "xlsx", "xls"].includes(ext)) return res.status(400).json({ error: "Only PDF or Excel accepted" });
     const isPdf = ext === "pdf";
@@ -375,6 +401,8 @@ router.post("/", authRequired, requireRole("requestor", "executive_assistant", .
 
     const file = req.file;
     if (!file) return res.status(400).json({ error: "file is required" });
+    const tooBig = uploadSizeError(file);
+    if (tooBig) return res.status(413).json({ error: tooBig });
 
     const ext = (file.originalname.split(".").pop() || "").toLowerCase();
     if (!["pdf", "xlsx", "xls"].includes(ext)) return res.status(400).json({ error: "Only PDF or Excel accepted" });
@@ -386,13 +414,15 @@ router.post("/", authRequired, requireRole("requestor", "executive_assistant", .
     // Confidential: the stored file is encrypted and the IT Admin is locked out.
     // Fail CLOSED — without a configured key we refuse rather than quietly
     // storing something the requestor believes is protected.
-    const confidential = req.body?.confidential === "true" || req.body?.confidential === true ? 1 : 0;
+    const allowedTypes = allowedTypesFor(deploymentOrg());
+    const rawType = (req.body?.requestType || "general").toString().toLowerCase();
+    const requestType = allowedTypes.includes(rawType) ? rawType : "general";
+    // The "Confidential Documents" type (HQHB) is always confidential.
+    const confidential = requestType === "confidential"
+      || req.body?.confidential === "true" || req.body?.confidential === true ? 1 : 0;
     if (confidential && !confidentialEnabled()) {
       return res.status(503).json({ error: "Confidential documents are not configured on this server" });
     }
-    const allowedTypes = ["leave", "document", "expense", "invoice", "general"];
-    const rawType = (req.body?.requestType || "general").toString().toLowerCase();
-    const requestType = allowedTypes.includes(rawType) ? rawType : "general";
 
     // ---------- the requestor's rotate-control choice (0/90/180/270 CW) ----------
     // Applied losslessly up front via native /Rotate, so the stored file stays crisp
@@ -510,9 +540,9 @@ router.post("/", authRequired, requireRole("requestor", "executive_assistant", .
       { contentType: ext === "pdf" ? "application/pdf" : "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet" });
 
     await execute(`
-      INSERT INTO requests (id, requestor_id, file_name, file_path, file_type, target_team_id, marker_json, note, status, created_at, instant_approval, current_step, request_type, signer_date_fields_json, confidential)
-      VALUES (?, ?, ?, ?, ?, ?, ?, ?, 'pending', ?, ?, 0, ?, ?, ?)
-    `, [id, req.user.id, file.originalname, storedName, fileType, targetTeamId, JSON.stringify(bakedMarker), note, Date.now(), instantApproval, requestType, signerDateFields.length ? JSON.stringify(signerDateFields) : null, confidential]);
+      INSERT INTO requests (id, requestor_id, file_name, file_path, file_type, target_team_id, marker_json, note, status, created_at, instant_approval, current_step, request_type, signer_date_fields_json, confidential, retention_days)
+      VALUES (?, ?, ?, ?, ?, ?, ?, ?, 'pending', ?, ?, 0, ?, ?, ?, ?)
+    `, [id, req.user.id, file.originalname, storedName, fileType, targetTeamId, JSON.stringify(bakedMarker), note, Date.now(), instantApproval, requestType, signerDateFields.length ? JSON.stringify(signerDateFields) : null, confidential, retentionFor(requestType)]);
 
     for (const a of approvers) {
       notifyUser({
@@ -570,18 +600,28 @@ async function createWorkflowRequest({ req, res, file, ext, fileType, note, inst
   const userRows = await query(`SELECT * FROM users WHERE id IN (${userIds.map(() => "?").join(",")})`, userIds);
   const userById = Object.fromEntries(userRows.map(u => [u.id, u]));
   for (const step of workflow) {
+    // Does this step's team have any designated signing authority? Bare team
+    // membership qualifies a signer ONLY when the team has none — the fallback
+    // that keeps routing usable before an approver is designated. When the team
+    // does have approvers, a member who is not one cannot be named (audit CV-03:
+    // members are the requestor population, so this stopped a requestor slipping
+    // into an approver team's step).
+    const teamHasApprovers = await queryOne("SELECT 1 AS ok FROM signing_authority WHERE team_id = ? LIMIT 1", [step.teamId]);
     for (const s of step.signers) {
       const u = userById[s.userId];
       if (!u) return res.status(400).json({ error: `Unknown signer: ${s.userId}` });
       if (u.active != null && Number(u.active) === 0) return res.status(400).json({ error: `${u.name} is no longer active` });
-      // A signer qualifies either by holding the team's signing authority, or by
-      // being a MEMBER of that team — the fallback that keeps team routing usable
-      // when no approver has been designated yet. (Only the named person can
-      // actually sign; the approve path checks identity + signature.)
-      const auth = await maySignForTeam(s.userId, step.teamId);
+      // Separation of duties: you cannot route your own request to yourself and
+      // then approve it (audit CV-03). Mirrors the direct path's self-refusal.
+      if (s.userId === req.user.id) return res.status(400).json({ error: "You can't name yourself as a signer of your own request" });
+      const auth = await queryOne("SELECT 1 AS ok FROM signing_authority WHERE user_id = ? AND team_id = ?", [s.userId, step.teamId]);
       const isMember = u.team_id === step.teamId;
-      if (!auth && !isMember) {
-        return res.status(400).json({ error: `${u.name} is neither an approver for nor a member of ${teamById[step.teamId].name}` });
+      if (!(auth || (isMember && !teamHasApprovers))) {
+        return res.status(400).json({
+          error: teamHasApprovers
+            ? `${u.name} is not an approver for ${teamById[step.teamId].name}`
+            : `${u.name} is neither an approver for nor a member of ${teamById[step.teamId].name}`,
+        });
       }
     }
   }
@@ -619,9 +659,9 @@ async function createWorkflowRequest({ req, res, file, ext, fileType, note, inst
   try {
     await conn.beginTransaction();
     await conn.execute(`
-      INSERT INTO requests (id, requestor_id, file_name, file_path, file_type, target_team_id, marker_json, note, status, created_at, instant_approval, current_step, request_type, confidential)
-      VALUES (?, ?, ?, ?, ?, ?, NULL, ?, 'pending', ?, ?, 1, ?, ?)
-    `, [id, req.user.id, file.originalname, storedName, fileType, workflow[0].teamId, note, Date.now(), instantApproval, requestType, confidential]);
+      INSERT INTO requests (id, requestor_id, file_name, file_path, file_type, target_team_id, marker_json, note, status, created_at, instant_approval, current_step, request_type, confidential, retention_days)
+      VALUES (?, ?, ?, ?, ?, ?, NULL, ?, 'pending', ?, ?, 1, ?, ?, ?)
+    `, [id, req.user.id, file.originalname, storedName, fileType, workflow[0].teamId, note, Date.now(), instantApproval, requestType, confidential, retentionFor(requestType)]);
 
     for (let i = 0; i < workflow.length; i++) {
       const step = workflow[i];
@@ -661,36 +701,63 @@ async function createWorkflowRequest({ req, res, file, ext, fileType, note, inst
 // team signing authority, or to already have a signature on file — the recipient
 // adds a signature when they go to sign. PDF only (the signing path stamps PDFs).
 async function createDirectRequest({ req, res, file, ext, fileType, note, instantApproval, signers, requestType = "general", confidential = 0 }) {
+  try {
+    const row = await raiseDirectRequest({
+      user: req.user, file, ext, fileType, note, instantApproval, signers, requestType, confidential,
+      orientation: parseOrientation(req.body?.orientation),
+      // The batch flow defers per-document notices and sends ONE summary email per
+      // signer afterwards (POST /notify-batch) — otherwise a 10-document batch means
+      // 10 back-to-back emails to the same person.
+      deferNotify: req.body?.deferNotify === "true" || req.body?.deferNotify === true,
+    });
+    res.json({ request: await hydrateRequest(row) });
+  } catch (e) {
+    if (e instanceof DirectRequestError) return res.status(e.status).json({ error: e.message });
+    throw e;
+  }
+}
+
+// A refusal the caller should turn into a 4xx answer (as opposed to a fault).
+export class DirectRequestError extends Error {
+  constructor(status, message) { super(message); this.status = status; }
+}
+
+// The direct-request path with no HTTP in it: `user` routes `file` to `signers`
+// and gets the new requests row back. POST /api/requests (direct) is one caller;
+// the executive-assistant document flow is another, sending a card's current
+// bytes to the executive its stage names. Refusals are DirectRequestError.
+// retain: false for the executive-assistant board, whose cards keep reading a
+// request's signed copy for as long as the card exists.
+export async function raiseDirectRequest({ user, file, ext, fileType, note = "", instantApproval = 0, signers, requestType = "general", confidential = 0, orientation = null, deferNotify = false, retain = true }) {
   // PDF and Excel both supported — the signing path stamps each accordingly.
-  if (!Array.isArray(signers) || signers.length === 0) return res.status(400).json({ error: "Add at least one recipient" });
+  if (!Array.isArray(signers) || signers.length === 0) throw new DirectRequestError(400, "Add at least one recipient");
   for (const [i, s] of signers.entries()) {
-    if (!s.userId) return res.status(400).json({ error: `Recipient ${i + 1}: userId required` });
+    if (!s.userId) throw new DirectRequestError(400, `Recipient ${i + 1}: userId required`);
     // Accept a boxes[] array (one signer, several signature spots) or the legacy
     // single x/y/w/h shape.
     if (!Array.isArray(s.boxes) || s.boxes.length === 0) {
       if (typeof s.x === "number" && typeof s.y === "number" && typeof s.w === "number" && typeof s.h === "number") {
         s.boxes = [{ page: s.page || 1, x: s.x, y: s.y, w: s.w, h: s.h }];
       } else {
-        return res.status(400).json({ error: `Recipient ${i + 1}: signature box not placed` });
+        throw new DirectRequestError(400, `Recipient ${i + 1}: signature box not placed`);
       }
     }
     if (s.boxes.some(b => typeof b.x !== "number" || typeof b.y !== "number" || typeof b.w !== "number" || typeof b.h !== "number")) {
-      return res.status(400).json({ error: `Recipient ${i + 1}: invalid signature box` });
+      throw new DirectRequestError(400, `Recipient ${i + 1}: invalid signature box`);
     }
   }
 
   const userIds = [...new Set(signers.map(s => s.userId))];
-  if (userIds.includes(req.user.id)) return res.status(400).json({ error: "You can't request a signature from yourself" });
+  if (userIds.includes(user.id)) throw new DirectRequestError(400, "You can't request a signature from yourself");
   const userRows = await query(`SELECT id FROM users WHERE id IN (${userIds.map(() => "?").join(",")})`, userIds);
-  if (userRows.length !== userIds.length) return res.status(400).json({ error: "One or more recipients no longer exist" });
+  if (userRows.length !== userIds.length) throw new DirectRequestError(400, "One or more recipients no longer exist");
 
-  const orientation = parseOrientation(req.body?.orientation);
   let bakedBuffer, pageRotations;
   try {
     ({ bakedBuffer, pageRotations } = await bakeRequestFile({ buffer: file.buffer, fileType, orientation }));
   } catch (e) {
     console.error("[create direct] bake failed", e);
-    return res.status(400).json({ error: "Could not process PDF orientation" });
+    throw new DirectRequestError(400, "Could not process PDF orientation");
   }
   for (const s of signers) {
     s.boxes = s.boxes.map(b => {
@@ -712,9 +779,9 @@ async function createDirectRequest({ req, res, file, ext, fileType, note, instan
   try {
     await conn.beginTransaction();
     await conn.execute(`
-      INSERT INTO requests (id, requestor_id, file_name, file_path, file_type, target_team_id, marker_json, note, status, created_at, instant_approval, current_step, request_type, confidential)
-      VALUES (?, ?, ?, ?, ?, NULL, NULL, ?, 'pending', ?, ?, 1, ?, ?)
-    `, [id, req.user.id, file.originalname, storedName, fileType, note, Date.now(), instantApproval, requestType, confidential]);
+      INSERT INTO requests (id, requestor_id, file_name, file_path, file_type, target_team_id, marker_json, note, status, created_at, instant_approval, current_step, request_type, confidential, retention_days)
+      VALUES (?, ?, ?, ?, ?, NULL, NULL, ?, 'pending', ?, ?, 1, ?, ?, ?)
+    `, [id, user.id, file.originalname, storedName, fileType, note, Date.now(), instantApproval, requestType, confidential, retain ? retentionFor(requestType) : null]);
 
     const stepId = uid("st");
     await conn.execute(
@@ -738,13 +805,8 @@ async function createDirectRequest({ req, res, file, ext, fileType, note, instan
     conn.release();
   }
 
-  // The batch flow defers per-document notices and sends ONE summary email per
-  // signer afterwards (POST /notify-batch) — otherwise a 10-document batch means
-  // 10 back-to-back emails to the same person.
-  const deferNotify = req.body?.deferNotify === "true" || req.body?.deferNotify === true;
-  if (!deferNotify) await notifyNextSigner(id, file.originalname, req.user.name);
-  const row = await queryOne("SELECT * FROM requests WHERE id = ?", [id]);
-  res.json({ request: await hydrateRequest(row) });
+  if (!deferNotify) await notifyNextSigner(id, file.originalname, user.name);
+  return await queryOne("SELECT * FROM requests WHERE id = ?", [id]);
 }
 
 // Tell whoever is next in line that the document has reached them. Mid-workflow
@@ -780,7 +842,7 @@ async function notifyNextSigner(requestId, fileName, requestorName, previousSign
   }).catch(e => console.error("email fail", e));
 }
 
-async function getNextPendingSigner(requestId) {
+export async function getNextPendingSigner(requestId) {
   return await queryOne(`
     SELECT sg.* FROM request_step_signers sg
     JOIN request_steps st ON st.id = sg.step_id
@@ -789,10 +851,26 @@ async function getNextPendingSigner(requestId) {
   `, [requestId]);
 }
 
+// May this person reject this request, in its current state? See the note
+// above the reject route for the rule.
+export async function canReject(user, row) {
+  if (row.status === "approved_pending") return row.approver_id === user.id;
+  if (row.status !== "pending") return false;
+  const next = await getNextPendingSigner(row.id);
+  if (next) return next.user_id === user.id;
+  // No step signers at all → a legacy single-team request, where the team's
+  // signing authority is the approval authority. A workflow request whose
+  // active step has no pending signer is nobody's to reject.
+  const hasSteps = await queryOne("SELECT 1 AS ok FROM request_steps WHERE request_id = ? LIMIT 1", [row.id]);
+  if (hasSteps || !row.target_team_id) return false;
+  const auth = await queryOne("SELECT 1 AS ok FROM signing_authority WHERE user_id = ? AND team_id = ?", [user.id, row.target_team_id]);
+  return !!auth;
+}
+
 // ============================================================
 //   authorise access
 // ============================================================
-async function authoriseAccess(user, row) {
+export async function authoriseAccess(user, row) {
   if (!row) return false;
   // Confidential documents exclude the IT Admin BY DESIGN — that is the whole
   // point of the feature. Must stay above the admin shortcut below.
@@ -808,7 +886,52 @@ async function authoriseAccess(user, row) {
   `, [row.id, user.id]);
   if (sg) return true;
   if (row.status === "pending" && row.target_team_id) {
-    const auth = await maySignForTeam(user.id, row.target_team_id);
+    const auth = await queryOne(
+      "SELECT 1 AS ok FROM signing_authority WHERE user_id = ? AND team_id = ?",
+      [user.id, row.target_team_id]
+    );
+    if (auth) return true;
+  }
+  // The approver who recommended changes has already read it, and reviews the
+  // revision when it comes back.
+  const rec = await queryOne(
+    "SELECT 1 AS ok FROM request_recommendations WHERE request_id = ? AND requested_by = ? LIMIT 1",
+    [row.id, user.id]);
+  if (rec) return true;
+  // The WAQF HOD may view any document forwarded to them for Shz Saab approval.
+  // View-only: the existence of a shz_forwards row is what grants the sight.
+  // Since 2026-11-25 also anyone who holds signing authority for the team it
+  // went to (not for a confidential one) — shz.js canSeeForward is the rule.
+  if (await canSeeForward(user, row.id)) return true;
+  // An executive assistant may open what the executives they assist have been
+  // sent — the same documents their executive tab already LISTS (assist.js):
+  // the pending queue with "view", everything with "dashboard" — and on HQHB
+  // everything with "view" too (owner, 2026-11-24, HQHB only). Without this the
+  // tab listed a document and then refused to open it (owner, 2026-10-31).
+  // Never a confidential one: those stay with the people named on them.
+  if (user.role === "executive_assistant" && !row.confidential) {
+    const links = await query(
+      "SELECT executive_id, can_view, can_dashboard FROM executive_assistants WHERE assistant_id = ?", [user.id]);
+    for (const l of links) {
+      const viewing = l.can_view == null || Number(l.can_view) === 1;
+      const allowed = Number(l.can_dashboard) === 1
+        || (viewing && (row.status === "pending" || deploymentOrg() === "hqhb"));
+      if (allowed && await isExecutiveOn(l.executive_id, row)) return true;
+    }
+  }
+  return false;
+}
+
+// Is this person one of the document's signers — the same test the assistant's
+// executive tab uses to list it (assist.js GET /:executiveId/requests).
+async function isExecutiveOn(userId, row) {
+  if (row.approver_id === userId) return true;
+  const sg = await queryOne(
+    `SELECT 1 AS ok FROM request_step_signers sg JOIN request_steps st ON st.id = sg.step_id
+      WHERE st.request_id = ? AND sg.user_id = ?`, [row.id, userId]);
+  if (sg) return true;
+  if (row.status === "pending" && row.target_team_id) {
+    const auth = await queryOne("SELECT 1 AS ok FROM signing_authority WHERE user_id = ? AND team_id = ?", [userId, row.target_team_id]);
     if (auth) return true;
   }
   return false;
@@ -822,6 +945,7 @@ router.get("/:id/file", authRequired, async (req, res, next) => {
     const row = await queryOne("SELECT * FROM requests WHERE id = ?", [req.params.id]);
     if (!row) return res.status(404).end();
     if (!(await authoriseAccess(req.user, row))) return res.status(403).end();
+    if (row.files_purged_at) return res.status(410).json(removedBody(row));
     if (row.confidential) {
       const gate = await requireUnlocked(req, row);
       if (gate) return res.status(403).json(gate);
@@ -840,6 +964,7 @@ router.get("/:id/signed", authRequired, async (req, res, next) => {
     const row = await queryOne("SELECT * FROM requests WHERE id = ?", [req.params.id]);
     if (!row) return res.status(404).end();
     if (!(await authoriseAccess(req.user, row))) return res.status(403).end();
+    if (row.files_purged_at) return res.status(410).json(removedBody(row));
     if (!row.signed_file_path) return res.status(404).json({ error: "Signed version not available" });
     // Excel requests approved before real .xlsx stamping existed recorded a
     // ".signed.json" manifest rather than a document — serve the original for those.
@@ -1067,7 +1192,7 @@ export async function approveRequestHandler(req, res, next) {
     // No role gate: holding the team's signing authority is the authorisation
     // (checked immediately below), so any user an admin appoints can sign.
     if (!row.target_team_id || !row.marker_json) return res.status(400).json({ error: "Request misconfigured" });
-    const auth = await maySignForTeam(req.user.id, row.target_team_id);
+    const auth = await queryOne("SELECT 1 AS ok FROM signing_authority WHERE user_id = ? AND team_id = ?", [req.user.id, row.target_team_id]);
     if (!auth) return res.status(403).json({ error: "No signing authority for this team" });
 
     // marker_json holds one box (legacy) or an array — the approver signs in each.
@@ -1075,7 +1200,18 @@ export async function approveRequestHandler(req, res, next) {
     const markerList = Array.isArray(parsedMarker) ? parsedMarker : [parsedMarker];
     const signedAt = Date.now();
 
+    // HQHB: the approver asked for a date and the requestor placed none — add one
+    // under each signature box and persist it, so the signed document and every
+    // later preview agree (see autoDateFieldsBelow).
+    if (wantsDate(req) && parseDateFields(row.signer_date_fields_json).length === 0) {
+      const auto = autoDateFieldsBelow(markerList.map(m => ({ page: m.page || 1, x: m.x, y: m.y, w: m.w, h: m.h })));
+      await execute("UPDATE requests SET signer_date_fields_json = ? WHERE id = ?", [JSON.stringify(auto), row.id]);
+      row.signer_date_fields_json = JSON.stringify(auto);
+    }
+
     let signedPath = null;
+    // HQHB: this signature's Sign Number (null elsewhere).
+    const signNo = await assignSignNo({ requestId: row.id, signerRef: "single", signerId: req.user.id, signerName: req.user.name, signedAt, req });
     try {
       const sig = await signatureSource(req.userRow.signature_path);
       // every signature box + any date fields the requestor placed for the
@@ -1083,12 +1219,14 @@ export async function approveRequestHandler(req, res, next) {
       signedPath = await stampAndStore({
         row,
         stamps: [
-          ...markerList.map(m => ({ ...sig, page: m.page || 1, x: m.x, y: m.y, w: m.w, h: m.h, signerName: req.user.name, signedAt })),
+          ...markerList.map(m => ({ ...sig, page: m.page || 1, x: m.x, y: m.y, w: m.w, h: m.h, signerName: req.user.name, signedAt, signNo })),
           ...dateStampsFor(row.signer_date_fields_json, signedAt)
-        ]
+        ],
       });
+      await stampSignedAttachments({ row, user: req.user, sig, signedAt });
     } catch (e) {
       console.error("[approve] stamp failed", e);
+      await releaseSignNo(row.id, "single");
       return res.status(500).json({ error: "Failed to stamp signature" });
     }
 
@@ -1109,6 +1247,7 @@ export async function approveRequestHandler(req, res, next) {
         user: requestor, requestId: row.id, template: "approved",
         ctx: { requestorName: requestor?.name, fileName: row.file_name, confidential: !!row.confidential, approverName: req.user.name, requestId: row.id }
       }).catch(() => {});
+      notifyRouteOfCompletion(row.id).catch(() => {}); // HQHB: everyone on the route, with the signed copy
     } else {
       await execute(`
         UPDATE requests SET status = 'approved_pending', approver_id = ?, approved_at = ?,
@@ -1145,6 +1284,22 @@ async function approveWorkflowStep({ req, res, row, signer }) {
     [Date.now(), req.userRow.signature_path, signer.id]
   );
 
+  // HQHB: the approver asked for a date and the requestor placed none for them —
+  // persist one under each of their signature boxes BEFORE the rebuild reads
+  // this row, so it is stamped now and survives every later signer's rebuild.
+  let autoDated = false;
+  if (wantsDate(req) && parseDateFields(signer.date_fields_json).length === 0) {
+    const auto = autoDateFieldsBelow(signerBoxes(signer));
+    await execute("UPDATE request_step_signers SET date_fields_json = ? WHERE id = ?", [JSON.stringify(auto), signer.id]);
+    autoDated = true;
+  }
+
+  // HQHB: this signer's Sign Number, then every number given so far on this
+  // document — the rebuild reprints them all, unchanged.
+  const stepRow = await queryOne("SELECT step_order FROM request_steps WHERE id = ?", [signer.step_id]);
+  await assignSignNo({ requestId: row.id, signerRef: signer.id, signerId: req.user.id, signerName: req.user.name, stepOrder: stepRow?.step_order ?? null, signedAt: Date.now(), req });
+  const signNos = await signNumbersFor(row.id);
+
   // Collect all signed signers in order to stamp
   const allSigned = await query(`
     SELECT sg.*, u.name AS user_name FROM request_step_signers sg
@@ -1167,17 +1322,23 @@ async function approveWorkflowStep({ req, res, row, signer }) {
           ...sigs.get(s.signature_path),
           page: b.page, x: b.x, y: b.y, w: b.w, h: b.h,
           signerName: s.user_name,
-          signedAt
+          signedAt,
+          signNo: signNos.get(s.id) || null,
         })),
         // the signer's own placeable date fields, all showing their signing date
         ...dateStampsFor(s.date_fields_json, signedAt)
       ];
     });
     signedPath = await stampAndStore({ row, stamps });
+    // Supporting documents marked "needs signature" are signed by this approval.
+    await stampSignedAttachments({ row, user: req.user, sig: await signatureSource(req.userRow.signature_path), signedAt: Date.now() });
   } catch (e) {
     console.error("[approve workflow] stamp failed", e);
+    await releaseSignNo(row.id, signer.id);
     // Roll back the signer status so it can be retried
     await execute("UPDATE request_step_signers SET status = 'pending', signed_at = NULL, signature_path = NULL WHERE id = ?", [signer.id]);
+    // …and the date we auto-added for this attempt, so a retry starts clean.
+    if (autoDated) await execute("UPDATE request_step_signers SET date_fields_json = NULL WHERE id = ?", [signer.id]);
     return res.status(500).json({ error: "Failed to stamp signature" });
   }
 
@@ -1222,6 +1383,7 @@ async function approveWorkflowStep({ req, res, row, signer }) {
           user: requestor, requestId: row.id, template: "approved",
           ctx: { requestorName: requestor?.name, fileName: row.file_name, confidential: !!row.confidential, approverName: req.user.name, requestId: row.id }
         }).catch(() => {});
+        notifyRouteOfCompletion(row.id).catch(() => {}); // HQHB: everyone on the route, with the signed copy
       } else {
         await execute(`
           UPDATE requests SET status = 'approved_pending', approver_id = ?, approved_at = ?,
@@ -1273,23 +1435,26 @@ router.post("/batch-approve", authRequired, requireRole(...SIGNER_ROLES), async 
             results.failed.push({ id, error: "Misconfigured" });
             continue;
           }
-          const auth = await maySignForTeam(req.user.id, row.target_team_id);
+          const auth = await queryOne("SELECT 1 AS ok FROM signing_authority WHERE user_id = ? AND team_id = ?", [req.user.id, row.target_team_id]);
           if (!auth) { results.failed.push({ id, error: "No authority" }); continue; }
           // one box (legacy) or an array — stamp every box, same as single approve.
           const parsedMarker = JSON.parse(row.marker_json);
           const markerList = Array.isArray(parsedMarker) ? parsedMarker : [parsedMarker];
           const signedAt = Date.now();
           let signedPath;
+          const signNo = await assignSignNo({ requestId: row.id, signerRef: "single", signerId: req.user.id, signerName: req.user.name, signedAt, req });
           try {
             const sig = await signatureSource(req.userRow.signature_path);
             signedPath = await stampAndStore({
               row,
               stamps: [
-                ...markerList.map(m => ({ ...sig, page: m.page || 1, x: m.x, y: m.y, w: m.w, h: m.h, signerName: req.user.name, signedAt })),
+                ...markerList.map(m => ({ ...sig, page: m.page || 1, x: m.x, y: m.y, w: m.w, h: m.h, signerName: req.user.name, signedAt, signNo })),
                 ...dateStampsFor(row.signer_date_fields_json, signedAt)
-              ]
+              ],
             });
+            await stampSignedAttachments({ row, user: req.user, sig, signedAt });
           } catch (e) {
+            await releaseSignNo(row.id, "single");
             results.failed.push({ id, error: "Stamp failed" });
             continue;
           }
@@ -1301,6 +1466,7 @@ router.post("/batch-approve", authRequired, requireRole(...SIGNER_ROLES), async 
               user: requestor, requestId: row.id, template: "approved",
               ctx: { requestorName: requestor?.name, fileName: row.file_name, confidential: !!row.confidential, approverName: req.user.name, requestId: row.id }
             }).catch(() => {});
+            notifyRouteOfCompletion(row.id).catch(() => {}); // HQHB: everyone on the route, with the signed copy
           } else {
             await execute(`UPDATE requests SET status = 'approved_pending', approver_id = ?, approved_at = ?, applied_signature_path = ?, signed_file_path = ? WHERE id = ?`,
               [req.user.id, Date.now(), req.userRow.signature_path, signedPath, row.id]);
@@ -1322,6 +1488,9 @@ async function approveWorkflowStepInline({ req, row, signer }) {
     "UPDATE request_step_signers SET status = 'signed', signed_at = ?, signature_path = ? WHERE id = ?",
     [Date.now(), req.userRow.signature_path, signer.id]
   );
+  const stepRow = await queryOne("SELECT step_order FROM request_steps WHERE id = ?", [signer.step_id]);
+  await assignSignNo({ requestId: row.id, signerRef: signer.id, signerId: req.user.id, signerName: req.user.name, stepOrder: stepRow?.step_order ?? null, signedAt: Date.now(), req });
+  const signNos = await signNumbersFor(row.id);
 
   const allSigned = await query(`
     SELECT sg.*, u.name AS user_name FROM request_step_signers sg
@@ -1342,14 +1511,18 @@ async function approveWorkflowStepInline({ req, row, signer }) {
           ...sigs.get(s.signature_path),
           page: b.page, x: b.x, y: b.y, w: b.w, h: b.h,
           signerName: s.user_name,
-          signedAt
+          signedAt,
+          signNo: signNos.get(s.id) || null,
         })),
         // the signer's own placeable date fields, all showing their signing date
         ...dateStampsFor(s.date_fields_json, signedAt)
       ];
     });
     signedPath = await stampAndStore({ row, stamps });
+    // Supporting documents marked "needs signature" are signed by this approval.
+    await stampSignedAttachments({ row, user: req.user, sig: await signatureSource(req.userRow.signature_path), signedAt: Date.now() });
   } catch (e) {
+    await releaseSignNo(row.id, signer.id);
     await execute("UPDATE request_step_signers SET status = 'pending', signed_at = NULL, signature_path = NULL WHERE id = ?", [signer.id]);
     return { error: "Stamp failed" };
   }
@@ -1384,6 +1557,7 @@ async function approveWorkflowStepInline({ req, row, signer }) {
           user: requestor, requestId: row.id, template: "approved",
           ctx: { requestorName: requestor?.name, fileName: row.file_name, confidential: !!row.confidential, approverName: req.user.name, requestId: row.id }
         }).catch(() => {});
+        notifyRouteOfCompletion(row.id).catch(() => {}); // HQHB: everyone on the route, with the signed copy
       } else {
         await execute(`UPDATE requests SET status = 'approved_pending', approver_id = ?, approved_at = ?, applied_signature_path = ?, signed_file_path = ? WHERE id = ?`,
           [req.user.id, Date.now(), req.userRow.signature_path, signedPath, row.id]);
@@ -1394,27 +1568,31 @@ async function approveWorkflowStepInline({ req, row, signer }) {
 }
 
 // ============================================================
-//   reject  — any signer or admin/team-authority can reject
+//   reject  — a party to the CURRENT stage can reject
 // ============================================================
 // Accepts plain JSON ({ reason }) or multipart with an optional recorded voice
 // note (field "voice") alongside the typed reason — the approver can explain a
 // rejection by speaking, typing, or both.
-router.post("/:id/reject", authRequired, upload.single("voice"), async (req, res, next) => {
+//
+// Who counts as a party depends on where the request is:
+//   pending, workflow request   → the signer whose turn it is
+//   pending, legacy single-team → anyone holding that team's signing authority
+//   approved_pending            → the approver who signed (same rule as withdraw)
+// target_team_id on a workflow request is only step 1's routing; it used to be
+// read as authority over the whole route, so a step-1 signer who was named on
+// no step could reject at step 2 — or after everyone had signed — and drop the
+// signed document (audit 2026-09, finding reject-accepts-first-step-team-authority).
+// Exported, like approveRequestHandler, so an executive assistant can reject ON
+// BEHALF of an executive through the very same code (routes/assist.js).
+export const voiceUpload = upload.single("voice");
+router.post("/:id/reject", authRequired, voiceUpload, (req, res, next) => rejectRequestHandler(req, res, next));
+export async function rejectRequestHandler(req, res, next) {
   try {
     const row = await queryOne("SELECT * FROM requests WHERE id = ?", [req.params.id]);
     if (!row) return res.status(404).json({ error: "Not found" });
     if (!["pending", "approved_pending"].includes(row.status)) return res.status(400).json({ error: "Cannot reject in current status" });
 
-    // Workflow: only the next pending signer can reject
-    const next = await getNextPendingSigner(row.id);
-    let allowed = false;
-    if (next && next.user_id === req.user.id) allowed = true;
-    if (!allowed && row.target_team_id) {
-      const auth = await maySignForTeam(req.user.id, row.target_team_id);
-      if (auth) allowed = true;
-    }
-    if (!allowed && row.approver_id === req.user.id) allowed = true;
-    if (!allowed) return res.status(403).json({ error: "No authority to reject" });
+    if (!(await canReject(req.user, row))) return res.status(403).json({ error: "No authority to reject" });
 
     const reason = req.body?.reason || "";
 
@@ -1447,7 +1625,7 @@ router.post("/:id/reject", authRequired, upload.single("voice"), async (req, res
     const updated = await queryOne("SELECT * FROM requests WHERE id = ?", [row.id]);
     res.json({ request: await hydrateRequest(updated) });
   } catch (e) { next(e); }
-});
+}
 
 // Play back the rejection voice note — participants only (requestor, the
 // request's signers, admin), same rule as the document itself. Anyone else gets
@@ -1457,6 +1635,7 @@ router.get("/:id/reject-voice", authRequired, async (req, res, next) => {
     const row = await queryOne("SELECT * FROM requests WHERE id = ?", [req.params.id]);
     if (!row?.reject_voice_path) return res.status(404).end();
     if (!(await authoriseAccess(req.user, row))) return res.status(404).end();
+    if (row.files_purged_at) return res.status(410).json(removedBody(row));
     const type = row.reject_voice_path.endsWith(".m4a") ? "audio/mp4"
       : row.reject_voice_path.endsWith(".ogg") ? "audio/ogg" : "audio/webm";
     let bytes;
@@ -1527,38 +1706,44 @@ router.post("/:id/cancel", authRequired, requireRole("requestor", "executive_ass
     const row = await queryOne("SELECT * FROM requests WHERE id = ?", [req.params.id]);
     if (!row) return res.status(404).json({ error: "Not found" });
     if (row.requestor_id !== req.user.id) return res.status(403).json({ error: "Not your request" });
-    if (row.status !== "pending") return res.status(400).json({ error: "Only a pending request can be withdrawn" });
+    // A request returned for changes is the requestor's to withdraw too.
+    if (!["pending", "changes_requested"].includes(row.status)) return res.status(400).json({ error: "Only a pending request can be withdrawn" });
 
-    await execute("UPDATE requests SET status = 'withdrawn', withdrawn_at = ? WHERE id = ?", [Date.now(), row.id]);
-    // Close any open steps/signers so nothing lingers as actionable.
-    await execute("UPDATE request_steps SET status = 'rejected' WHERE request_id = ? AND status IN ('pending','active')", [row.id]);
-    await execute(
-      "UPDATE request_step_signers SET status = 'rejected' WHERE status = 'pending' AND step_id IN (SELECT id FROM request_steps WHERE request_id = ?)",
-      [row.id]
-    );
-
-    // Nobody is "notified" of a withdrawal, so notifyUser doesn't run here —
-    // but every screen showing this request must still drop it live: assigned
-    // signers, any claiming approver, the target team's authority holders.
-    try {
-      const parties = new Set();
-      if (row.approver_id) parties.add(row.approver_id);
-      for (const s of await query(
-        "SELECT sg.user_id FROM request_step_signers sg JOIN request_steps st ON st.id = sg.step_id WHERE st.request_id = ?",
-        [row.id])) parties.add(s.user_id);
-      if (row.target_team_id) {
-        for (const a of await query("SELECT user_id FROM signing_authority WHERE team_id = ?", [row.target_team_id])) {
-          parties.add(a.user_id);
-        }
-      }
-      parties.forEach(pingUser);
-      pingAdmins();
-    } catch { /* live updates must never block the action */ }
-
+    await withdrawRequest(row);
     const updated = await queryOne("SELECT * FROM requests WHERE id = ?", [row.id]);
     res.json({ request: await hydrateRequest(updated) });
   } catch (e) { next(e); }
 });
+
+// The withdrawal itself, with no HTTP in it: the requestor's cancel above is one
+// caller, HRMS withdrawing a document it sent (routes/hrms-connect.js) another.
+export async function withdrawRequest(row) {
+  await execute("UPDATE requests SET status = 'withdrawn', withdrawn_at = ? WHERE id = ?", [Date.now(), row.id]);
+  // Close any open steps/signers so nothing lingers as actionable.
+  await execute("UPDATE request_steps SET status = 'rejected' WHERE request_id = ? AND status IN ('pending','active')", [row.id]);
+  await execute(
+    "UPDATE request_step_signers SET status = 'rejected' WHERE status = 'pending' AND step_id IN (SELECT id FROM request_steps WHERE request_id = ?)",
+    [row.id]
+  );
+
+  // Nobody is "notified" of a withdrawal, so notifyUser doesn't run here —
+  // but every screen showing this request must still drop it live: assigned
+  // signers, any claiming approver, the target team's authority holders.
+  try {
+    const parties = new Set();
+    if (row.approver_id) parties.add(row.approver_id);
+    for (const s of await query(
+      "SELECT sg.user_id FROM request_step_signers sg JOIN request_steps st ON st.id = sg.step_id WHERE st.request_id = ?",
+      [row.id])) parties.add(s.user_id);
+    if (row.target_team_id) {
+      for (const a of await query("SELECT user_id FROM signing_authority WHERE team_id = ?", [row.target_team_id])) {
+        parties.add(a.user_id);
+      }
+    }
+    parties.forEach(pingUser);
+    pingAdmins();
+  } catch { /* live updates must never block the action */ }
+}
 
 // ============================================================
 //   reminder
@@ -1615,6 +1800,7 @@ router.post("/:id/force-finalize", authRequired, requireRole("admin"), async (re
       user: requestor, requestId: row.id, template: "approved",
       ctx: { requestorName: requestor?.name, fileName: row.file_name, confidential: !!row.confidential, approverName: approver?.name, requestId: row.id }
     }).catch(() => {});
+    notifyRouteOfCompletion(row.id).catch(() => {}); // HQHB: everyone on the route, with the signed copy
     const updated = await queryOne("SELECT * FROM requests WHERE id = ?", [row.id]);
     res.json({ request: await hydrateRequest(updated) });
   } catch (e) { next(e); }

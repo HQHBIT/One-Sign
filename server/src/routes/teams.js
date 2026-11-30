@@ -10,13 +10,13 @@ router.get("/", authRequired, async (req, res, next) => {
   try {
     const rows = await query("SELECT id, name FROM teams ORDER BY name");
     // A requestor needs a signer's id (to route to them), name, and signature
-    // aspect (to size the box); email disambiguates duplicate names in the
-    // picker. `role` is org-structure detail with no role in that decision, so
-    // it is sent to admins only — least privilege on the directory.
+    // aspect (to size the box) — nothing more. Email addresses and `role` are
+    // directory detail for admins only: this list goes to every signed-in user
+    // and is readable in the browser's network tab (see privacy.js).
     const isAdmin = req.user.role === "admin";
     const shape = (u) => ({
-      id: u.user_id, name: u.name, email: u.email,
-      ...(isAdmin ? { role: u.role } : {}),
+      id: u.user_id, name: u.name,
+      ...(isAdmin ? { email: u.email, role: u.role } : {}),
       hasSignature: !!u.signature_path,
       signatureAspect: u.signature_aspect != null ? Number(u.signature_aspect) : null
     });
@@ -48,24 +48,15 @@ router.get("/", authRequired, async (req, res, next) => {
       const members = membersBy[t.id] || [];
       // `signers` is what a requestor may pick from: the designated approvers,
       // or — when none are set — the team's own members.
-      // Everyone who may sign for this team: those appointed, and everyone who
-      // belongs to it. This used to be one OR the other — members only counted
-      // when nobody had been appointed — which left a department of twenty-three
-      // unable to act because a single approver existed. Membership now stands
-      // on its own, and must match maySignForTeam on the request side exactly.
-      //
-      // `designated` records WHY someone is here, because only an appointment
-      // can be revoked; membership ends by moving the person out of the
-      // department. The screen needs that distinction to know what to offer.
-      const byId = new Map();
-      for (const a of approvers) byId.set(a.id, { ...a, designated: true });
-      for (const m of members) if (!byId.has(m.id)) byId.set(m.id, { ...m, designated: false });
-      const signers = [...byId.values()];
+      const usingMembers = approvers.length === 0 && members.length > 0;
       return {
-        ...t, approvers, members, signers,
-        // Kept for anything still reading it; every team with members now has
-        // signers, so "no approver yet" is no longer a dead end.
-        signerSource: approvers.length ? "approvers" : "members",
+        ...t,
+        // The full approver and member lists are for the admin's team screen;
+        // a requestor only ever picks from `signers`, and needs just the counts.
+        ...(isAdmin ? { approvers, members } : {}),
+        approverCount: approvers.length, memberCount: members.length,
+        signers: approvers.length ? approvers : members,
+        signerSource: usingMembers ? "members" : "approvers",
       };
     });
     res.json({ teams });
@@ -83,6 +74,41 @@ router.post("/", authRequired, requireRole("admin"), async (req, res, next) => {
     const id = uid();
     await execute("INSERT INTO teams (id, name, created_at, org_id) VALUES (?, ?, ?, ?)", [id, name.trim(), Date.now(), deploymentOrg()]);
     res.json({ team: { id, name: name.trim() } });
+  } catch (e) { next(e); }
+});
+
+// ---------- PATCH /:id — rename ----------
+// A team's name is not only a label. The oneAccess department resolver matches
+// an SSO department string against it, so renaming changes which department
+// lands here; and the WAQF HOD dashboard finds its team by LOWER(name) = 'hod',
+// which is why that one team is refused rather than silently emptied.
+//
+// Renaming is otherwise safe: everything else references a team by id, so
+// members, approvers and past requests are untouched.
+router.patch("/:id", authRequired, requireRole("admin"), async (req, res, next) => {
+  try {
+    const name = (req.body?.name || "").trim();
+    if (!name) return res.status(400).json({ error: "name required" });
+
+    const team = await queryOne("SELECT * FROM teams WHERE id = ?", [req.params.id]);
+    if (!team) return res.status(404).json({ error: "Unknown team" });
+
+    if (String(team.name || "").trim().toLowerCase() === "hod") {
+      return res.status(400).json({
+        error: "The HOD team cannot be renamed — the Shz Saab approvals dashboard finds it by that name.",
+      });
+    }
+
+    // Scoped to the organisation, matching the UNIQUE(org_id, name) key: the
+    // same team name may legitimately exist in the other organisation.
+    const org = team.org_id || deploymentOrg();
+    const clash = await queryOne(
+      "SELECT 1 AS ok FROM teams WHERE id <> ? AND org_id = ? AND LOWER(name) = LOWER(?)",
+      [team.id, org, name]);
+    if (clash) return res.status(409).json({ error: `"${name}" already exists` });
+
+    if (name !== team.name) await execute("UPDATE teams SET name = ? WHERE id = ?", [name, team.id]);
+    res.json({ team: { id: team.id, name } });
   } catch (e) { next(e); }
 });
 

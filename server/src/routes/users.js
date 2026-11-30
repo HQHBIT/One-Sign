@@ -2,11 +2,12 @@ import { Router } from "express";
 import bcrypt from "bcryptjs";
 import multer from "multer";
 import path from "path";
-import { query, queryOne, execute, hydrateUser, getPool } from "../db.js";
+import { query, queryOne, execute, hydrateUserForAdmin, getPool } from "../db.js";
 import { authRequired, requireRole, isSigner } from "../auth.js";
 import { sendEmail } from "../email.js";
 import { deploymentOrg } from "../org.js";
 import { readStored, writeStored, deleteStored } from "../filestore.js";
+import { maskEmail } from "../privacy.js";
 
 // Roles an admin may assign when creating users.
 const ASSIGNABLE_ROLES = ["admin", "requestor", "approver", "executive", "executive_assistant"];
@@ -33,7 +34,7 @@ const imageTypeFor = (value) => (/\.jpe?g$/i.test(String(value)) ? "image/jpeg" 
 const saveSignature = (fileName, bytes) =>
   writeStored("signatures", fileName, bytes, { contentType: imageTypeFor(fileName) });
 
-async function sendSignature(res, value) {
+export async function sendSignature(res, value) {
   let bytes;
   try { bytes = await readStored("signatures", value); }
   catch { return res.status(404).end(); }
@@ -45,6 +46,18 @@ const router = Router();
 const uid = (p = "id") => `${p}_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 7)}`;
 
 const upload = multer({ storage: multer.memoryStorage(), limits: { fileSize: 2 * 1024 * 1024 } });
+
+// Names the account that already holds an email, so an admin sees at once
+// whether it is the same person under a second account (merge or deactivate
+// it) or a genuine mix-up. Matching stays EXACT — only letter case is ignored —
+// so a near miss such as a doubled letter is a different address and never
+// clashes. Admin-only routes call this; an admin can already see every user.
+export function emailClashMessage(holder) {
+  const who = holder?.name || "another account";
+  const its = holder?.its_id ? `, ITS ${holder.its_id}` : "";
+  const off = Number(holder?.active) === 0 ? ", deactivated" : "";
+  return `That exact email is already used by ${who} (${holder?.email}${its}${off}). Change or merge that account first.`;
+}
 
 // Reads native pixel dimensions from a PNG or JPEG buffer. Returns null if the
 // format isn't recognised — callers should treat that as "aspect unknown".
@@ -79,7 +92,7 @@ export function readImageSize(buf) {
 router.get("/", authRequired, requireRole("admin"), async (req, res, next) => {
   try {
     const rows = await query("SELECT * FROM users ORDER BY created_at DESC");
-    const users = await Promise.all(rows.map(hydrateUser));
+    const users = await Promise.all(rows.map(hydrateUserForAdmin));
     res.json({ users });
   } catch (e) { next(e); }
 });
@@ -100,7 +113,15 @@ router.get("/search", authRequired, async (req, res, next) => {
        ORDER BY name ASC LIMIT 10`,
       [req.user.id, like, like]
     );
-    res.json({ users: rows.map(r => ({ id: r.id, name: r.name, email: r.email, hasSignature: !!r.signature_path })) });
+    // Matching by email still works (someone who knows the address can find the
+    // person), but only an admin gets the address back; everyone else gets a
+    // masked hint to tell two people of the same name apart (privacy.js).
+    const isAdmin = req.user.role === "admin";
+    res.json({ users: rows.map(r => ({
+      id: r.id, name: r.name,
+      ...(isAdmin ? { email: r.email } : { hint: maskEmail(r.email) }),
+      hasSignature: !!r.signature_path,
+    })) });
   } catch (e) { next(e); }
 });
 
@@ -111,8 +132,8 @@ router.post("/", authRequired, requireRole("admin"), async (req, res, next) => {
     if (!email || !password || !name || !role) return res.status(400).json({ error: "email, password, name, role are required" });
     if (!ASSIGNABLE_ROLES.includes(role)) return res.status(400).json({ error: "Invalid role" });
 
-    const existing = await queryOne("SELECT id FROM users WHERE LOWER(email) = LOWER(?)", [email]);
-    if (existing) return res.status(409).json({ error: "Email already exists" });
+    const existing = await queryOne("SELECT id, name, email, its_id, active FROM users WHERE LOWER(email) = LOWER(?)", [email]);
+    if (existing) return res.status(409).json({ error: emailClashMessage(existing) });
 
     const id = uid("u");
     const hash = bcrypt.hashSync(password, 10);
@@ -134,7 +155,7 @@ router.post("/", authRequired, requireRole("admin"), async (req, res, next) => {
     }
 
     const row = await queryOne("SELECT * FROM users WHERE id = ?", [id]);
-    res.json({ user: await hydrateUser(row) });
+    res.json({ user: await hydrateUserForAdmin(row) });
   } catch (e) { next(e); }
 });
 
@@ -852,6 +873,26 @@ export async function mergeUsers(survivorId, loserId, performedBy = null) {
       } catch { /* source file missing — skip */ }
     }
 
+    // 4b. Folders and filing. The keeper inherits the duplicate's folders; a
+    //     name both accounts used is kept under "(2)" rather than dropped, so
+    //     nothing anyone filed is lost. Where both accounts had filed the same
+    //     document, the keeper's placement wins.
+    const [loserFolders] = await conn.execute("SELECT id, name FROM folders WHERE user_id = ?", [loserId]);
+    for (const f of loserFolders) {
+      const [clashRows] = await conn.execute("SELECT id FROM folders WHERE user_id = ? AND name = ?", [survivorId, f.name]);
+      if (clashRows.length) {
+        await conn.execute("UPDATE folders SET name = ? WHERE id = ?", [`${f.name} (2)`.slice(0, 60), f.id]);
+      }
+    }
+    [r] = await conn.execute("UPDATE folders SET user_id = ? WHERE user_id = ?", [survivorId, loserId]);
+    moved.folders = r.affectedRows;
+    await conn.execute(
+      `DELETE fi FROM folder_items fi
+         JOIN folder_items keep ON keep.request_id = fi.request_id AND keep.user_id = ?
+        WHERE fi.user_id = ?`, [survivorId, loserId]);
+    [r] = await conn.execute("UPDATE folder_items SET user_id = ? WHERE user_id = ?", [survivorId, loserId]);
+    moved.folderItems = r.affectedRows;
+
     // 5. Carry the identity onto the keeper: keep its ITS, and remember the
     //    loser's address as secondary so oneAccess-by-email still finds it.
     const loserEmail = String(loser.email || "").toLowerCase();
@@ -878,7 +919,7 @@ export async function mergeUsers(survivorId, loserId, performedBy = null) {
   } finally {
     conn.release();
   }
-  return { moved, survivor: await hydrateUser(await queryOne("SELECT * FROM users WHERE id = ?", [survivorId])) };
+  return { moved, survivor: await hydrateUserForAdmin(await queryOne("SELECT * FROM users WHERE id = ?", [survivorId])) };
 }
 
 // ---------- admin: set/clear a user's ITS id ----------
@@ -905,18 +946,19 @@ router.put("/:id/its-id", authRequired, requireRole("admin"), async (req, res, n
 // ---------- admin: change a user's email ----------
 // PUT /api/users/:id/email  body: { email }
 // Updates the account's primary email (used for sign-in + all notifications).
-// Rejects an email already in use by another account.
+// Rejects an email already in use by another account — matched EXACTLY (only
+// letter case is ignored), and the refusal names the account that holds it.
 router.put("/:id/email", authRequired, requireRole("admin"), async (req, res, next) => {
   try {
     const email = String(req.body?.email || "").trim();
     if (!/^[^@\s]+@[^@\s]+\.[^@\s]+$/.test(email)) return res.status(400).json({ error: "A valid email is required" });
     const target = await queryOne("SELECT id FROM users WHERE id = ?", [req.params.id]);
     if (!target) return res.status(404).json({ error: "User not found" });
-    const clash = await queryOne("SELECT id FROM users WHERE LOWER(email) = LOWER(?) AND id <> ?", [email, req.params.id]);
-    if (clash) return res.status(409).json({ error: "That email is already used by another account." });
+    const clash = await queryOne("SELECT id, name, email, its_id, active FROM users WHERE LOWER(email) = LOWER(?) AND id <> ?", [email, req.params.id]);
+    if (clash) return res.status(409).json({ error: emailClashMessage(clash) });
     await execute("UPDATE users SET email = ? WHERE id = ?", [email, req.params.id]);
     const row = await queryOne("SELECT * FROM users WHERE id = ?", [req.params.id]);
-    res.json({ user: await hydrateUser(row) });
+    res.json({ user: await hydrateUserForAdmin(row) });
   } catch (e) { next(e); }
 });
 
@@ -935,7 +977,7 @@ router.put("/:id/role", authRequired, requireRole("admin"), async (req, res, nex
     if (req.params.id === req.user.id) return res.status(400).json({ error: "You can't change your own role" });
     const target = await queryOne("SELECT * FROM users WHERE id = ?", [req.params.id]);
     if (!target) return res.status(404).json({ error: "User not found" });
-    if (target.role === role) return res.json({ user: await hydrateUser(target) });
+    if (target.role === role) return res.json({ user: await hydrateUserForAdmin(target) });
 
     await execute("UPDATE users SET role = ? WHERE id = ?", [role, req.params.id]);
 
@@ -951,7 +993,7 @@ router.put("/:id/role", authRequired, requireRole("admin"), async (req, res, nex
     }
 
     const row = await queryOne("SELECT * FROM users WHERE id = ?", [req.params.id]);
-    res.json({ user: await hydrateUser(row) });
+    res.json({ user: await hydrateUserForAdmin(row) });
   } catch (e) { next(e); }
 });
 

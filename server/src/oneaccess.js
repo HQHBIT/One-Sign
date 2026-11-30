@@ -18,11 +18,14 @@ import jwt from "jsonwebtoken";
 
 const trimSlash = (s) => (s || "").replace(/\/+$/, "");
 
-// The redirect SSO flow only needs these four PUBLIC values + the public key
-// (fetched at runtime). client_id/secret are for the server-to-server External
-// API only, which SignFlow doesn't use — so they're optional here. Defaults point
-// at the PRODUCTION oneAccess (the live user base) with the `signflow-uat` app;
-// local dev overrides them via server/.env (signflow-local).
+// The redirect SSO flow needs these three PUBLIC values + the public key
+// (fetched at runtime). They come ENTIRELY from the environment and default to
+// EMPTY: a box with no ONEACCESS_* configuration has SSO switched off, matching
+// the contract in server/.env.example. (They used to fall back to the production
+// oneAccess host, which made oneAccessEnabled() constant-true so the WAQF box —
+// which strips ONEACCESS_* precisely to disable SSO — still accepted oneAccess
+// tokens: audit CV-02.) client_id/secret are for the server-to-server External
+// API only, which SignFlow doesn't use — optional here.
 export const oneAccess = {
   apiBase: trimSlash(process.env.ONEACCESS_API_BASE_URL || "https://oneaccess.umooriqtesadiyah.org/api"),
   frontendUrl: trimSlash(process.env.ONEACCESS_FRONTEND_URL || "https://oneaccess.umooriqtesadiyah.org"),
@@ -35,8 +38,9 @@ export const oneAccess = {
   accessTokenTtl: process.env.ONEACCESS_ACCESS_TOKEN_TTL || "15m",
 };
 
-// oneAccess login is only offered when the essential config is present, so an
-// un-configured deploy simply keeps the local login (nothing breaks).
+// oneAccess login is only possible when the essential config is present, so an
+// un-configured deploy keeps local login only — and, crucially, an SSO token
+// cannot be redeemed on a box that never configured SSO.
 export function oneAccessEnabled() {
   return !!(oneAccess.apiBase && oneAccess.frontendUrl && oneAccess.appSlug);
 }

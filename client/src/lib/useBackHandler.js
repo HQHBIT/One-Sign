@@ -45,6 +45,12 @@ export function useEscapeKey(active, onEscape) {
  * its own UI (X / in-app back), cleanup splices itself out and pops the
  * sentinel without re-triggering the global popstate listener.
  */
+// Set when the app is navigating AWAY (e.g. back to HRMS after signing). A
+// drawer closing then must not pop its history sentinel: history.back() would
+// cancel the navigation that is already under way.
+let __leaving = false;
+export function leavingPage() { __leaving = true; }
+
 export function useBackHandler(active, onBack) {
   const handlerRef = useRef(onBack);
   handlerRef.current = onBack;
@@ -54,6 +60,7 @@ export function useBackHandler(active, onBack) {
     __backStack.push(entry);
     window.history.pushState({ sf: true }, "");
     return () => {
+      if (__leaving) return; // the page is going elsewhere; leave history alone
       const idx = __backStack.indexOf(entry);
       if (idx === -1) return; // already popped by browser-back
       __backStack.splice(idx, 1);
