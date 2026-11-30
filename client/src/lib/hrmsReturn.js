@@ -9,6 +9,7 @@
 //   Without from=hrms nothing here does anything.
 // ============================================================
 import { api } from "../api.js";
+import { leavingPage } from "./useBackHandler.js";
 
 const KEY = "sf_hrms_return";
 
@@ -44,6 +45,9 @@ export async function returnToHrmsIfDue(requestId) {
   try {
     const { returnUrl } = await api.hrmsReturn(requestId);
     if (!returnUrl) return false;
+    // Before navigating: the drawer that is about to close would otherwise
+    // step history back and cancel this.
+    leavingPage();
     window.location.assign(returnUrl);
     return true;
   } catch {
