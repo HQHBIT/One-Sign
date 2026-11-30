@@ -436,6 +436,11 @@ export const api = {
   ccMarkSeen(id) { return this.fetch(`/api/ea-cc/${id}/seen`, { method: "POST", body: "{}" }); },
   // The answer to a review or a held approval. The card is waiting on it.
   ccSignOff(id) { return this.fetch(`/api/ea-cc/${id}/signoff`, { method: "POST", body: "{}" }); },
+
+  // -------- documents HRMS sent ME to sign --------
+  // 404 when the HRMS connection is off on this box; callers treat that as "none".
+  hrmsMine() { return this.fetch("/api/connect/hrms/mine"); },
+  hrmsReturn(requestId) { return this.fetch(`/api/connect/hrms/return/${encodeURIComponent(requestId)}`); },
   // Issues submitted on the reops form and handed to us — admin only.
   // Report a problem or suggest an improvement from inside the app.
   reportIssue({ message, category, page, files }) {

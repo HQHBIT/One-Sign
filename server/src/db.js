@@ -1042,6 +1042,27 @@ async function runSchema() {
   // DISABLED: expense feature commented out — description column migration
   // await tryExec(`ALTER TABLE expenses ADD COLUMN description VARCHAR(500) DEFAULT NULL`);
 
+  // HRMS connection (routes/hrms-connect.js): one row per document HRMS sent
+  // for signature. The request itself is an ordinary direct request; this row
+  // is what makes it HRMS's — the only documents HRMS may read back — and holds
+  // where to send the signer afterwards.
+  await tryExec(`CREATE TABLE IF NOT EXISTS hrms_documents (
+    id              VARCHAR(64)   NOT NULL PRIMARY KEY,
+    request_id      VARCHAR(64)   NOT NULL,
+    reference       VARCHAR(191)  NOT NULL,
+    signer_user_id  VARCHAR(64)   NOT NULL,
+    title           VARCHAR(255)  NOT NULL,
+    committee       VARCHAR(255)  DEFAULT NULL,
+    stage           VARCHAR(120)  DEFAULT NULL,
+    return_url      VARCHAR(1000) NOT NULL,
+    hrms_url        VARCHAR(1000) DEFAULT NULL,
+    created_at      BIGINT        NOT NULL,
+    UNIQUE KEY uq_hrms_request (request_id),
+    INDEX idx_hrms_reference (reference),
+    INDEX idx_hrms_signer (signer_user_id, created_at),
+    CONSTRAINT fk_hrms_request FOREIGN KEY (request_id) REFERENCES requests(id) ON DELETE CASCADE
+  ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci`);
+
   // One-time, idempotent: redact plaintext passwords already sitting in the Email
   // log from before we started masking welcome / reset email bodies. Safe to run
   // on every boot — redactEmailBody is a no-op once a body is already masked.
