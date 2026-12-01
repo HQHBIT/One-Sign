@@ -340,10 +340,15 @@ jobs:
 
       - name: Ensure nginx serves .mjs + .webmanifest with correct MIME type
         uses: appleboy/ssh-action@v1
+        env:
+          # Who may show SignFlow's pages inside theirs (frame-ancestors below).
+          HRMS_RETURN_ORIGINS: ${{ secrets.HRMS_RETURN_ORIGINS }}
+          HRMS_CONNECT_ON: ${{ secrets.HRMS_CONNECT_SECRET != '' }}
         with:
           host: ${{ secrets.HQHB_EC2_HOST }}
           username: ubuntu
           key: ${{ secrets.HQHB_EC2_SSH_KEY }}
+          envs: HRMS_RETURN_ORIGINS,HRMS_CONNECT_ON
           script: |
             if ! grep -q 'mjs' /etc/nginx/mime.types 2>/dev/null; then
               sudo sed -i 's|application/javascript\s\+js;|application/javascript  js mjs;|' /etc/nginx/mime.types
@@ -368,7 +373,46 @@ jobs:
               sudo rm -f /etc/nginx/conf.d/signflow-upload-size.conf
             fi
             echo "nginx upload ceiling now:"; sudo nginx -T 2>/dev/null | grep -E '^[[:space:]]*client_max_body_size' | sed 's/^[[:space:]]*//' | sort | uniq -c
+            # Framing (clickjacking): nginx serves the web pages itself, so they
+            # left with no X-Frame-Options and no CSP and any site could show
+            # SignFlow inside its own page. Send the same rule the app sends on
+            # /api (server/src/index.js + hrmsConnect.frameAncestors): framed by
+            # SignFlow itself, plus HRMS's addresses while the HRMS connection is
+            # on — HRMS shows the signing screen in a panel. Everything else is
+            # refused. The map leaves the app's own answers alone: whenever the
+            # app already set CSP or X-Frame-Options, nginx adds nothing.
+            FRAME_SRC="'self'"
+            if [ "$HRMS_CONNECT_ON" = "true" ]; then
+              for o in $(printf '%s' "$HRMS_RETURN_ORIGINS" | tr ',' ' '); do
+                o=$(printf '%s' "$o" | sed -E 's|^(https?://[^/?#]+).*|\1|')
+                if printf '%s' "$o" | grep -qE '^https?://[A-Za-z0-9.-]+(:[0-9]+)?$'; then
+                  FRAME_SRC="$FRAME_SRC $o"
+                else
+                  echo "frame-ancestors: skipped an HRMS_RETURN_ORIGINS entry that is not a plain origin"
+                fi
+              done
+            fi
+            sudo tee /etc/nginx/conf.d/signflow-frame-ancestors.conf >/dev/null <<EOF
+            # Written by the SignFlow deploy workflow on every deploy. Do not edit here.
+            map "\$upstream_http_content_security_policy\$upstream_http_x_frame_options" \$signflow_frame_policy {
+                ""      "frame-ancestors $FRAME_SRC";
+                default "";
+            }
+            add_header Content-Security-Policy \$signflow_frame_policy always;
+            EOF
+            if ! sudo nginx -t 2>/dev/null; then
+              echo "nginx config test failed — removing the frame-ancestors file"
+              sudo rm -f /etc/nginx/conf.d/signflow-frame-ancestors.conf
+            else
+              echo "nginx pages framed by: frame-ancestors $FRAME_SRC"
+            fi
+            # add_header is only inherited by a server/location block that sets no
+            # add_header of its own. Name any such block so it can be given the line.
+            sudo nginx -T 2>/dev/null | awk '/^# configuration file /{f=$4} /^[[:space:]]*add_header/ && !/signflow_frame_policy/ {print "WARNING: " f " sets its own add_header, so its pages do NOT get frame-ancestors:" $0}'
             sudo nginx -t && sudo systemctl reload nginx
+            sleep 1
+            curl -skI --max-time 5 https://127.0.0.1/ | grep -i '^content-security-policy' \
+              || echo "WARNING: the default HTTPS site answers / with no Content-Security-Policy header"
             # Retired asset: Leave Approval no longer uses a template. scp does not
             # prune deleted files, so remove the stale copy explicitly (exact name only).
             find /home/ubuntu/OneSign -name 'leave-template.xlsx' -delete 2>/dev/null || true
