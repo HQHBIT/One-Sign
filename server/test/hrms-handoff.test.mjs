@@ -12,6 +12,7 @@ test("its own document: view, file, approve, decline", () => {
   assert.equal(scopeAllows("POST", `/api/requests/${RID}/approve`, RID), true);
   assert.equal(scopeAllows("POST", `/api/requests/${RID}/recommend`, RID), true);
   assert.equal(scopeAllows("GET", `/api/connect/hrms/return/${RID}`, RID), true);
+  assert.equal(scopeAllows("GET", `/api/connected/return/${RID}`, RID), true, "the address the app now asks");
 });
 
 test("the screen it needs: who am I, my signatures, the request list (filtered)", () => {
@@ -30,6 +31,8 @@ test("anything else is refused", () => {
   assert.equal(scopeAllows("POST", "/api/requests/batch-approve", RID), false);
   assert.equal(scopeAllows("GET", "/api/users", RID), false);
   assert.equal(scopeAllows("GET", "/api/connect/hrms/return/req_other", RID), false);
+  assert.equal(scopeAllows("GET", "/api/connected/return/req_other", RID), false);
+  assert.equal(scopeAllows("GET", "/api/connected/mine", RID), false, "answered empty instead, never reached");
   assert.equal(scopeAllows("POST", "/api/auth/change-password", RID), false);
   assert.equal(scopeAllows("GET", `/api/requests/${RID}`, ""), false, "no request, nothing");
 });
@@ -39,6 +42,7 @@ test("shell reads are answered empty, in the shape the screens read", () => {
   assert.equal(EMPTY_FOR_SCOPED.has("/api/requests"), false);
   assert.deepEqual(EMPTY_FOR_SCOPED.get("/api/ea-cc"), { documents: [] });
   assert.deepEqual(EMPTY_FOR_SCOPED.get("/api/teams"), { teams: [] });
+  assert.deepEqual(EMPTY_FOR_SCOPED.get("/api/connected/mine"), []);
 });
 
 test("what's new stays the person's own", () => {

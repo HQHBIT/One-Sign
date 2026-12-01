@@ -9,20 +9,21 @@
 // ============================================================
 import { Briefcase, ChevronDown } from "lucide-react";
 
-export function HrmsSigningBanner({ boxes, returning, onJump }) {
+// `system`: the name of the system that sent the document ("HRMS", "FACTS").
+export function HrmsSigningBanner({ boxes, returning, onJump, system = "HRMS" }) {
   const n = boxes || 0;
   return (
     <div className="card p-4 mb-4 flex flex-col sm:flex-row sm:items-center gap-3"
       style={{ borderLeft: "4px solid #B8894A", backgroundColor: "rgba(184,137,74,.08)" }}>
       <Briefcase size={18} className="shrink-0" style={{ color: "#B8894A" }} />
       <div className="min-w-0 flex-1 text-sm">
-        <div className="font-medium">Sent from HRMS for your signature</div>
+        <div className="font-medium">Sent from {system} for your signature</div>
         <div className="text-xs opacity-70 mt-0.5">
           {n > 0
             ? `Your signature ${n === 1 ? "place is" : `places (${n}) are`} already marked in gold on the document. `
             : "Your signature places are already marked on the document. "}
           Review it, then choose Preview &amp; approve — you can pick which of your signatures to use.
-          {returning ? " Approving or rejecting takes you back to HRMS." : ""}
+          {returning ? ` Approving or rejecting takes you back to ${system}.` : ""}
         </div>
       </div>
       {n > 0 && onJump && (

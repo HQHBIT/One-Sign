@@ -39,6 +39,7 @@ import { frameAncestors } from "./hrmsConnect.js";
 import { importHrmsFromSettings, loadSystems, startRegistry } from "./connectedSystems.js";
 import { startCallPruning } from "./connectLog.js";
 import integrationsAdminRoutes from "./routes/integrations-admin.js";
+import connectedSignerRoutes from "./routes/connected-signer.js";
 // import expensesRoutes from "./routes/expenses.js"; // DISABLED: expense feature commented out
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
@@ -146,6 +147,9 @@ async function main() {
   // A connected system (HRMS) sends approval files to be signed. 404 unless the
   // system is set up and switched on in Admin → Integrations (HQHB only).
   app.use("/api/connect/:system", hrmsConnectRoutes);
+  // The signer's side of every connected system: my documents, where to go back
+  // to, and spending a one-time pass. No system in the address — the document says.
+  app.use("/api/connected", connectedSignerRoutes);
   // Admin → Integrations: the Super Admin alone, HQHB alone. Mounted ahead of
   // the general admin router so nothing there can answer for these paths.
   app.use("/api/admin/integrations", integrationsAdminRoutes);

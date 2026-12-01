@@ -42,6 +42,14 @@ export async function createPass(requestId, userId, now = Date.now()) {
   return code;
 }
 
+/** Which document a pass is for, without spending it — or null. */
+export async function peekPass(code) {
+  if (!code || typeof code !== "string" || code.length > 100) return null;
+  await ensureTable();
+  const row = await queryOne("SELECT request_id FROM hrms_handoffs WHERE code_hash = ?", [hash(code)]);
+  return row ? row.request_id : null;
+}
+
 /** Spend a pass: { requestId, userId } once, within its two minutes; null otherwise. */
 export async function redeemPass(code, now = Date.now()) {
   if (!code || typeof code !== "string" || code.length > 100) return null;
@@ -66,7 +74,8 @@ export function scopeAllows(method, path, rid) {
   if (method === "GET" && p === "/api/requests") return true; // answered with that one request only
   if (new RegExp("^/api/requests/" + r + "(/.*)?$").test(p)) return true;
   if (method === "GET" && /^\/api\/users\/me\/signatures?(\/.*)?$/.test(p)) return true;
-  if (method === "GET" && new RegExp("^/api/connect/hrms/return/" + r + "$").test(p)) return true;
+  // Where to go back to afterwards: the app asks /api/connected; an older build asks /api/connect/hrms.
+  if (method === "GET" && new RegExp("^/api/(connected|connect/hrms)/return/" + r + "$").test(p)) return true;
   // "What's new" is the person's own seen-list: harmless, and without it a pop-up would cover the file.
   if ((method === "GET" && p === "/api/whats-new") || (method === "POST" && p === "/api/whats-new/seen")) return true;
   return false;
@@ -81,6 +90,7 @@ export const EMPTY_FOR_SCOPED = new Map([
   ["/api/notifications", { unread: 0, notifications: [] }],
   ["/api/folders", { folders: [], placements: {} }],
   ["/api/connect/hrms/mine", []],
+  ["/api/connected/mine", []],
   ["/api/ea-cc", { documents: [] }],
   ["/api/ea-flow/inbox", { executives: [], items: [] }],
   ["/api/shz/forwards", { forwards: [] }],

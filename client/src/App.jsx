@@ -69,8 +69,8 @@ import { RecommendationHistory } from "./components/RecommendationHistory.jsx";
 import { setDeploymentOrg, isHqhbBox } from "./lib/deployment.js";
 import { FileDrop, asInputEvent, guardWindowFileDrops } from "./components/FileDrop.jsx";
 import { WhatsNewOnSignIn, WhatsNewLibrary } from "./components/WhatsNew.jsx";
-import { useHrmsDocuments, hrmsTiles, HrmsDocumentsList } from "./components/HrmsDocuments.jsx";
-import { rememberHrmsReturn, returnToHrmsIfDue, isHrmsContext, isHrmsReturnDue, leaveHrmsDocument } from "./lib/hrmsReturn.js";
+import { useHrmsDocuments, hrmsTiles, HrmsDocumentsList, connectedTab } from "./components/HrmsDocuments.jsx";
+import { rememberHrmsReturn, returnToHrmsIfDue, isHrmsContext, isHrmsReturnDue, leaveHrmsDocument, cameFrom, cameFromName } from "./lib/hrmsReturn.js";
 import { HrmsDocumentOnly } from "./components/HrmsDocumentOnly.jsx";
 import { documentFrame } from "./lib/documentOnly.js";
 import { HrmsSigningBanner } from "./components/HrmsSigningBanner.jsx";
@@ -190,12 +190,12 @@ export default function App() {
         const params = new URLSearchParams(window.location.search);
         const deepReq = params.get("request");
         if (deepReq) localStorage.setItem("sf_deeplink", deepReq);
-        rememberHrmsReturn(params); // ?from=hrms: go back to HRMS once signed
-        // ?handoff=<pass> from HRMS: signed in for that one document, no login screen.
-        const handoff = params.get("from") === "hrms" ? params.get("handoff") : null;
+        rememberHrmsReturn(params); // ?from=<system> (hrms, facts…): go back to it once signed
+        // ?handoff=<pass> from that system: signed in for that one document, no login screen.
+        const handoff = cameFrom(params) ? params.get("handoff") : null;
         if (handoff) {
           try { api.useSessionOnlyToken((await api.hrmsHandoff(handoff)).token); }
-          catch (e) { notify(e.message || "This signing link has expired — open it again from HRMS.", "error"); }
+          catch { notify(`This signing link has expired — open it again from ${cameFromName()}.`, "error"); }
         }
         const ssoToken = params.get("token");
         if (ssoToken) {
@@ -1186,7 +1186,7 @@ function RequestorView(props) {
   if (tab === "signed") return <ApprovedList {...props} back={() => setTab("home")} items={mySigned} title="My signed documents" />;
   if (tab === "rejected") return <RejectedList {...props} back={() => setTab("home")} items={my.filter(r => r.status === "rejected")} />;
   if (tab === "returned") return <PendingList {...props} back={() => setTab("home")} items={returned} title="Returned for changes" />;
-  if (tab === "hrms") return <HrmsDocumentsList items={hrmsDocs} onOpen={props.openRequest} back={() => setTab("home")} />;
+  if (connectedTab(tab)) return <HrmsDocumentsList items={hrmsDocs} system={connectedTab(tab)} onOpen={props.openRequest} back={() => setTab("home")} />;
 
   const inWindow = my.filter(r => r.status === "approved_pending").length;
   const rejectedCount = my.filter(r => r.status === "rejected").length;
@@ -2018,7 +2018,7 @@ function ApproverView(props) {
   if (tab === "authority") return <ApproverAuthority {...props} back={() => setTab("home")} />;
   if (tab === "shz-hod") return <HodDashboard user={user} users={users} teams={teams} notify={notify} back={() => setTab("home")} />;
   if (tab === "for-info") return <ForInformationList items={forInfo} notify={notify} onChanged={loadForInfo} back={() => setTab("home")} />;
-  if (tab === "hrms") return <HrmsDocumentsList items={hrmsDocs} onOpen={props.openRequest} back={() => setTab("home")} />;
+  if (connectedTab(tab)) return <HrmsDocumentsList items={hrmsDocs} system={connectedTab(tab)} onOpen={props.openRequest} back={() => setTab("home")} />;
 
   const tiles = [
     ...(user.isHod
@@ -2754,7 +2754,7 @@ function ApproveDrawer({ req, user, users, teams, approveRequest, rejectRequest,
         {/* ── Single scrollable body ── */}
         <div ref={bodyRef} className="flex-1 overflow-y-auto p-4 sm:p-6">
           {hrms && canApprove && !locked && (
-            <HrmsSigningBanner boxes={myBoxCount} returning={isHrmsReturnDue(req.id)} onJump={jumpToSig} />
+            <HrmsSigningBanner boxes={myBoxCount} returning={isHrmsReturnDue(req.id)} onJump={jumpToSig} system={fromName || "HRMS"} />
           )}
           {isWorkflow && <WorkflowSummary req={req} teams={teams} />}
           <RecommendationHistory recs={req.recommendations} requestorName={req.requestorName || users.find(u => u.id === req.requestorId)?.name} />
@@ -3094,7 +3094,7 @@ function AdminView(props) {
     { key: "emails", icon: Mail, title: "Email log", desc: "Inspect every notification sent by SignFlow.", badge: emails.length },
     // HQHB: every signature's Sign Number — who signed, when, from where.
     ...(isHqhbBox() ? [{ key: "sign-register", icon: Fingerprint, title: "Signature register", desc: "Trace any signature by its Sign Number — signer, time, address and file fingerprint.", color: "var(--c-gold)" }] : []),
-    ...(integrations !== null ? [{ key: "integrations", icon: Plug, title: "Integrations", desc: "Connected systems (HRMS): keys, hand-over guide, documents, activity log and health.", badge: integrations || undefined, color: "var(--c-gold)" }] : []),
+    ...(integrations !== null ? [{ key: "integrations", icon: Plug, title: "Integrations", desc: "Connected systems (HRMS, FACTS…): keys, hand-over guide, documents, activity log and health.", badge: integrations || undefined, color: "var(--c-gold)" }] : []),
     { key: "issues", icon: Flag, title: "Reported issues", desc: "Everything submitted on the issues & enhancements form." },
     { key: "registrations", icon: UserPlus, title: "Registrations", desc: "Approve or reject new self-sign-up requests." },
     { key: "password-resets", icon: KeyRound, title: "Password resets", desc: "Approve users' password-reset requests." },

@@ -4,10 +4,10 @@
 //
 // Usage (from the repo root): node server/test/connected-systems.test.mjs
 import {
-  hashKey, newKey, keyMatches, parseOrigins, validSlug, isSuperAdmin, superAdminEmail, OLD_KEY_GRACE_MS,
+  hashKey, newKey, keyMatches, parseOrigins, validSlug, slugFromName, isSuperAdmin, superAdminEmail, OLD_KEY_GRACE_MS,
 } from "../src/connectedSystems.js";
 import { outcomeOf } from "../src/connectLog.js";
-import { guideFor, ERROR_WORDS, KEY_WORDS } from "../src/integrationGuide.js";
+import { guideFor, ERROR_WORDS, KEY_WORDS, panelNotes } from "../src/integrationGuide.js";
 
 let fail = 0, pass = 0;
 const check = (n, c, extra = "") => { console.log(`${c ? "PASS" : "FAIL"}  ${n}${!c && extra ? "  — " + extra : ""}`); c ? pass++ : fail++; };
@@ -24,6 +24,10 @@ const check = (n, c, extra = "") => { console.log(`${c ? "PASS" : "FAIL"}  ${n}$
 
 // ---------- names ----------
 check("slug: hrms and facts-2 are fine", validSlug("hrms") && validSlug("facts-2"));
+check("short name from a name: FACTS, Finance App 2, leading digits and symbols",
+  slugFromName("FACTS") === "facts" && slugFromName("Finance App 2") === "finance-app-2" && slugFromName("  2nd -- Payroll!! ") === "nd-payroll"
+  && slugFromName("") === "" && slugFromName("!!!") === "" && slugFromName("x") === "" && validSlug(slugFromName("A".repeat(80))),
+  [slugFromName("FACTS"), slugFromName("Finance App 2"), slugFromName("  2nd -- Payroll!! ")].join("|"));
 check("slug: capitals, spaces, a leading digit, one letter and a path are not", !validSlug("HRMS") && !validSlug("a b") && !validSlug("1x") && !validSlug("a") && !validSlug("a/b") && !validSlug(null));
 
 // ---------- keys ----------
@@ -78,6 +82,13 @@ check("slug: capitals, spaces, a leading digit, one letter and a path are not", 
   check("guide: never holds a key, only the words for one", !/sfk_/.test(text) && text.includes(KEY_WORDS.replace(/</g, "<")));
   const none = guideFor({ slug: "hrms", name: "HRMS", return_origins: "" }, "https://signflow.example.test");
   check("guide: says so when no address is on file", JSON.stringify(none).includes("None yet"));
+  check("guide (HRMS): keeps the names HRMS was built against", text.includes("hrmsUrl") && text.includes("hrms-sign-done") && !text.includes("systemUrl"));
+  const facts = JSON.stringify(guideFor({ slug: "facts", name: "FACTS", return_origins: "https://facts.example.org" }, "https://signflow.example.test"));
+  check("guide (FACTS): its own address, from=facts, plain field and note names, nothing of HRMS's",
+    facts.includes("/api/connect/facts") && facts.includes("from=facts") && facts.includes("systemUrl") && facts.includes("signflow-sign-done")
+    && !facts.includes("hrmsUrl") && !facts.includes("hrms-sign-") && !facts.includes("HRMS"));
+  check("panel notes: HRMS's own two, everyone else the plain two",
+    panelNotes("hrms").done === "hrms-sign-done" && panelNotes("facts").closed === "signflow-sign-closed");
 }
 
 console.log(`\n${pass} passed, ${fail} failed`);
