@@ -1,7 +1,15 @@
 // Usage (from client/): node --test src/lib/documentOnly.test.mjs
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { documentOnlyStage, hrmsPanelMessage } from "./documentOnly.js";
+import { documentOnlyStage, hrmsPanelMessage, documentFrame } from "./documentOnly.js";
+
+test("document only: centred and capped on a desktop, the drawer unchanged otherwise", () => {
+  const only = documentFrame(true);
+  assert.equal(only.outer, "justify-center");
+  assert.match(only.width, /max-w-5xl/);
+  assert.equal(only.closeOnBackdrop, false, "a stray click beside the page does not close it");
+  assert.deepEqual(documentFrame(false), { outer: "justify-end", backdrop: "rgba(15,26,46,.5)", width: "max-w-4xl", closeOnBackdrop: true });
+});
 
 const signer = { id: "u1", hasSignature: true };
 
