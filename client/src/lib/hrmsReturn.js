@@ -7,6 +7,10 @@
 //   page HRMS named. The return address comes from SignFlow's own server, which
 //   only ever holds addresses on HRMS's allowed list — never from the URL.
 //   Without from=hrms nothing here does anything.
+//
+//   Shown inside HRMS's own page (its signing panel), the browser does not
+//   navigate: HRMS is told instead, by a message addressed to HRMS's own address
+//   only, and closes the panel itself.
 // ============================================================
 import { api } from "../api.js";
 import { leavingPage } from "./useBackHandler.js";
@@ -45,6 +49,10 @@ export async function returnToHrmsIfDue(requestId) {
   try {
     const { returnUrl } = await api.hrmsReturn(requestId);
     if (!returnUrl) return false;
+    if (window.parent !== window) {
+      window.parent.postMessage({ source: "signflow", type: "hrms-sign-done", requestId }, new URL(returnUrl).origin);
+      return true;
+    }
     // Before navigating: the drawer that is about to close would otherwise
     // step history back and cancel this.
     leavingPage();

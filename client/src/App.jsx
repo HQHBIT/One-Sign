@@ -184,6 +184,12 @@ export default function App() {
         const deepReq = params.get("request");
         if (deepReq) localStorage.setItem("sf_deeplink", deepReq);
         rememberHrmsReturn(params); // ?from=hrms: go back to HRMS once signed
+        // ?handoff=<pass> from HRMS: signed in for that one document, no login screen.
+        const handoff = params.get("from") === "hrms" ? params.get("handoff") : null;
+        if (handoff) {
+          try { api.useSessionOnlyToken((await api.hrmsHandoff(handoff)).token); }
+          catch (e) { notify(e.message || "This signing link has expired — open it again from HRMS.", "error"); }
+        }
         const ssoToken = params.get("token");
         if (ssoToken) {
           try {
@@ -193,10 +199,11 @@ export default function App() {
             notify(e.message || "oneAccess sign-in failed", "error");
           }
         }
-        if (deepReq || ssoToken) {
+        if (deepReq || ssoToken || handoff) {
           params.delete("request");
           params.delete("from");
           params.delete("token");
+          params.delete("handoff");
           const clean = window.location.pathname + (params.toString() ? "?" + params.toString() : "");
           window.history.replaceState({}, "", clean);
         }
@@ -210,7 +217,7 @@ export default function App() {
           const [t, r] = await Promise.all([api.listTeams(), api.listRequests()]);
           setTeams(t || []); setRequests(r || []);
           api.listNotifications().then(n => setNotifs(n)).catch(() => {});
-          if (me.user.role === "admin") {
+          if (me.user.role === "admin" && !api.isSessionOnly()) { // a hand-off sign-in reaches one document only
             const [u, e] = await Promise.all([api.listUsers(), api.listEmails()]);
             setUsers(u || []); setEmails(e || []);
           }

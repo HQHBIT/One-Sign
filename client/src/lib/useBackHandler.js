@@ -51,11 +51,16 @@ export function useEscapeKey(active, onEscape) {
 let __leaving = false;
 export function leavingPage() { __leaving = true; }
 
+// Shown inside another page (HRMS's signing panel), the frame shares that
+// page's history: a sentinel popped here would move the HRMS page back instead.
+// There the browser-back button is HRMS's own; drawers close with X or Escape.
+const EMBEDDED = typeof window !== "undefined" && window.parent !== window;
+
 export function useBackHandler(active, onBack) {
   const handlerRef = useRef(onBack);
   handlerRef.current = onBack;
   useEffect(() => {
-    if (!active) return;
+    if (!active || EMBEDDED) return;
     const entry = { handler: () => handlerRef.current?.() };
     __backStack.push(entry);
     window.history.pushState({ sf: true }, "");

@@ -5,6 +5,8 @@
 //     • HRMS itself, server to server, with the shared secret as its Bearer
 //       token (/documents…). It may only read documents it raised here.
 //     • The signer, signed in to SignFlow as usual (/mine, /return/:id).
+//     • The signer arriving from HRMS with a one-time pass (/handoff), which
+//       buys a sign-in limited to that one document (hrmsHandoff.js).
 //
 //   The document becomes an ordinary direct request raised by the "HRMS" system
 //   account, with the signer's boxes already placed where HRMS said its
@@ -18,7 +20,8 @@
 import { Router } from "express";
 import multer from "multer";
 import { execute, queryOne } from "../db.js";
-import { authRequired } from "../auth.js";
+import { authRequired, signScopedToken } from "../auth.js";
+import { createPass, redeemPass, PASS_TTL_MS } from "../hrmsHandoff.js";
 import { readStored } from "../filestore.js";
 import { UPLOAD_CEILING_BYTES, uploadSizeError } from "../uploadLimits.js";
 import { raiseDirectRequest, withdrawRequest, DirectRequestError } from "./requests.js";
@@ -157,6 +160,26 @@ router.post("/documents/:id/cancel", systemOnly, async (req, res, next) => {
     }
     await withdrawRequest(row);
     res.json(await documentView(await loadDocument(doc.request_id)));
+  } catch (e) { next(e); }
+});
+
+// ---------- 5b. a one-time pass, so the signer need not sign in again ----------
+router.post("/documents/:id/handoff", systemOnly, async (req, res, next) => {
+  try {
+    const doc = await hrmsDocument(req, res);
+    if (!doc) return;
+    if (doc.request_status !== "pending") return res.status(409).json({ error: "not_pending", ...(await documentView(doc)) });
+    const code = await createPass(doc.request_id, doc.signer_user_id);
+    res.json({ expiresIn: Math.round(PASS_TTL_MS / 1000), signUrl: `${signUrlFor(doc.request_id)}&handoff=${encodeURIComponent(code)}` });
+  } catch (e) { next(e); }
+});
+
+// ---------- 5c. the pass, spent: a sign-in for that one document ----------
+router.post("/handoff", async (req, res, next) => {
+  try {
+    const spent = await redeemPass(req.body?.code);
+    if (!spent) return res.status(401).json({ error: "pass_invalid", message: "This signing link has expired — open it again from HRMS." });
+    res.json({ token: signScopedToken(spent.userId, spent.requestId), requestId: spent.requestId });
   } catch (e) { next(e); }
 });
 

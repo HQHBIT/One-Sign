@@ -42,13 +42,20 @@ function originOf(value) {
   } catch { return null; }
 }
 
+const hrmsOrigins = () => String(process.env.HRMS_RETURN_ORIGINS || "")
+  .split(",").map(s => originOf(s.trim())).filter(Boolean);
+
 // True when the URL's origin is one HRMS_RETURN_ORIGINS names exactly.
 export function allowedReturnUrl(value) {
   const origin = originOf(value);
   if (!origin) return false;
-  const allowed = String(process.env.HRMS_RETURN_ORIGINS || "")
-    .split(",").map(s => originOf(s.trim())).filter(Boolean);
-  return allowed.includes(origin);
+  return hrmsOrigins().includes(origin);
+}
+
+// The sites allowed to show SignFlow inside their own pages: HRMS's own
+// addresses, and only while the connection is on. Empty = framing refused.
+export function frameAncestors() {
+  return connectEnabled() ? hrmsOrigins() : [];
 }
 
 export function signUrlFor(requestId) {
