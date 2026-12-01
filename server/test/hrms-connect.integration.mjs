@@ -121,6 +121,9 @@ try {
     const b = await fetch(`${off}/mine`, { headers: { Authorization: `Bearer ${tokenFor(SIGNER_ID)}` } });
     check("off: POST /documents is 404 without HRMS_CONNECT_SECRET", a.status === 404);
     check("off: GET /mine is 404 without HRMS_CONNECT_SECRET", b.status === 404);
+    const head = await fetch(`${offSrv.base}/api/health`);
+    check("off: SignFlow refuses to be framed (X-Frame-Options DENY, no frame-ancestors)",
+      head.headers.get("x-frame-options") === "DENY" && !head.headers.get("content-security-policy"));
   }
   offSrv.child.kill(); offSrv = null;
 
@@ -218,13 +221,45 @@ try {
     check("mine needs a session", (await fetch(`${API}/mine`)).status === 401);
   }
 
-  // 6) Sign through the ordinary approve route, choosing the SECOND signature.
+  // 5b) The hand-off: HRMS asks for a one-time pass; the signer arrives signed in
+  //     for that one document and nothing else.
+  let asHandoff = null;
+  {
+    const head = await fetch(`${onSrv.base}/api/health`);
+    const csp = head.headers.get("content-security-policy") || "";
+    check("on: only HRMS may frame SignFlow", csp.includes("frame-ancestors 'self'") && csp.includes(HRMS) && csp.includes("https://uat-hrms.example.test")
+      && !head.headers.get("x-frame-options"), csp);
+    check("pass needs the system secret", (await fetch(`${API}/documents/${id1}/handoff`, { method: "POST", headers: asSigner })).status === 401);
+    const pass = await j(await fetch(`${API}/documents/${id1}/handoff`, { method: "POST", headers: sys }));
+    const code = new URL(pass.body.signUrl || "http://x/").searchParams.get("handoff");
+    check("pass -> signUrl carries a one-time handoff code", pass.status === 200 && !!code && pass.body.signUrl.startsWith(`${PUBLIC}/?request=${id1}&from=hrms&handoff=`) && pass.body.expiresIn === 120, JSON.stringify(pass.body));
+    const redeem = (c) => fetch(`${API}/handoff`, { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ code: c }) });
+    const spent = await j(await redeem(code));
+    check("pass redeemed -> a sign-in for that document", spent.status === 200 && !!spent.body.token && spent.body.requestId === id1);
+    check("a pass works once", (await redeem(code)).status === 401);
+    check("a made-up pass -> 401", (await redeem("nope")).status === 401);
+    const claims = jwt.decode(spent.body.token) || {};
+    check("the sign-in is limited to that request, 30 minutes", claims.scope === "hrms_request" && claims.rid === id1 && claims.exp - claims.iat === 1800);
+    asHandoff = { Authorization: `Bearer ${spent.body.token}` };
+    const list = await j(await fetch(`${onSrv.base}/api/requests`, { headers: asHandoff }));
+    check("limited: the request list holds that one document only", list.status === 200 && (list.body.requests || []).length === 1 && list.body.requests[0].id === id1, JSON.stringify((list.body.requests || []).map(r => r.id)));
+    check("limited: who am I works", (await fetch(`${onSrv.base}/api/auth/me`, { headers: asHandoff })).status === 200);
+    check("limited: own signatures can be listed", (await fetch(`${onSrv.base}/api/users/me/signatures`, { headers: asHandoff })).status === 200);
+    check("limited: the rest of SignFlow is refused", (await fetch(`${onSrv.base}/api/users`, { headers: asHandoff })).status === 403);
+    check("limited: no new signatures", (await fetch(`${onSrv.base}/api/users/me/signatures`, { method: "POST", headers: asHandoff })).status === 403);
+    const shell = await j(await fetch(`${onSrv.base}/api/notifications`, { headers: asHandoff }));
+    check("limited: shell reads answered empty, in their usual shape", shell.status === 200 && shell.body.unread === 0 && Array.isArray(shell.body.notifications) && shell.body.notifications.length === 0, JSON.stringify(shell.body));
+    check("limited: the HRMS return address for that document", (await fetch(`${API}/return/${id1}`, { headers: asHandoff })).status === 200);
+  }
+
+  // 6) Sign through the ordinary approve route, choosing the SECOND signature —
+  //    with the hand-off sign-in, as from HRMS's signing panel.
   {
     const notYours = await fetch(`${onSrv.base}/api/requests/${id1}/approve`, { method: "POST", headers: { ...asOther, "Content-Type": "application/json" }, body: JSON.stringify({}) });
     check("someone else cannot sign it", notYours.status === 403 || notYours.status === 400);
     const ok = await j(await fetch(`${onSrv.base}/api/requests/${id1}/approve`, {
-      method: "POST", headers: { ...asSigner, "Content-Type": "application/json" }, body: JSON.stringify({ signatureId: sigIds[1] }) }));
-    check("signer approves with a chosen signature", ok.status === 200 && ok.body.request?.status === "approved", JSON.stringify(ok.body).slice(0, 300));
+      method: "POST", headers: { ...asHandoff, "Content-Type": "application/json" }, body: JSON.stringify({ signatureId: sigIds[1] }) }));
+    check("signer approves with a chosen signature (hand-off sign-in)", ok.status === 200 && ok.body.request?.status === "approved", JSON.stringify(ok.body).slice(0, 300));
 
     const st = await j(await fetch(`${API}/documents/${id1}`, { headers: sys }));
     check("status -> signed with signedAt", st.body.status === "signed" && Number.isFinite(st.body.signedAt) && st.body.rejectReason === null);

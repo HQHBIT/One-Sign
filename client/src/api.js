@@ -7,11 +7,16 @@ const TOKEN_KEY = "sf_token";
 
 let _token = null;
 let _onLogout = null;
+// A sign-in from an HRMS hand-off lives in memory only, so the person's own
+// SignFlow sign-in on this browser is never replaced or signed out by it.
+let _sessionOnly = false;
 
 export const api = {
   // -------- token management --------
-  init() { _token = localStorage.getItem(TOKEN_KEY); return _token; },
-  setToken(t) { _token = t; if (t) localStorage.setItem(TOKEN_KEY, t); else localStorage.removeItem(TOKEN_KEY); },
+  init() { if (_sessionOnly) return _token; _token = localStorage.getItem(TOKEN_KEY); return _token; },
+  setToken(t) { _token = t; if (_sessionOnly) return; if (t) localStorage.setItem(TOKEN_KEY, t); else localStorage.removeItem(TOKEN_KEY); },
+  useSessionOnlyToken(t) { _sessionOnly = true; _token = t; },
+  isSessionOnly() { return _sessionOnly; },
   getToken() { return _token; },
   onAuthExpired(fn) { _onLogout = fn; },
 
@@ -33,7 +38,7 @@ export const api = {
       // still in use signs out and announces it — the rest, and any stragglers
       // from a session already replaced by a fresh sign-in, stay quiet.
       if (sentToken && _token === sentToken) {
-        _token = null; localStorage.removeItem(TOKEN_KEY);
+        _token = null; if (!_sessionOnly) localStorage.removeItem(TOKEN_KEY);
         _onLogout?.();
       }
       throw Object.assign(new Error("Session expired"), { status: 401 });
@@ -440,6 +445,7 @@ export const api = {
   // -------- documents HRMS sent ME to sign --------
   // 404 when the HRMS connection is off on this box; callers treat that as "none".
   hrmsMine() { return this.fetch("/api/connect/hrms/mine"); },
+  hrmsHandoff(code) { return this.fetch("/api/connect/hrms/handoff", { method: "POST", body: JSON.stringify({ code }) }); },
   hrmsReturn(requestId) { return this.fetch(`/api/connect/hrms/return/${encodeURIComponent(requestId)}`); },
   // Issues submitted on the reops form and handed to us — admin only.
   // Report a problem or suggest an improvement from inside the app.

@@ -35,6 +35,7 @@ import attachmentsRoutes from "./routes/attachments.js";
 import verifyRoutes from "./routes/verify.js";
 import recommendationsRoutes from "./routes/recommendations.js";
 import hrmsConnectRoutes from "./routes/hrms-connect.js";
+import { frameAncestors } from "./hrmsConnect.js";
 // import expensesRoutes from "./routes/expenses.js"; // DISABLED: expense feature commented out
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
@@ -81,7 +82,12 @@ async function main() {
   // the SPA; nginx is the right place for it once tuned.)
   app.use((req, res, next) => {
     res.setHeader("X-Content-Type-Options", "nosniff");
-    res.setHeader("X-Frame-Options", "DENY");
+    // Never inside another site's page — except HRMS's, which shows the signing
+    // screen in a panel (hrmsConnect.frameAncestors: its own addresses, only while
+    // the connection is on). frame-ancestors replaces X-Frame-Options when set.
+    const frames = frameAncestors();
+    if (frames.length) res.setHeader("Content-Security-Policy", `frame-ancestors 'self' ${frames.join(" ")}`);
+    else res.setHeader("X-Frame-Options", "DENY");
     res.setHeader("Referrer-Policy", "strict-origin-when-cross-origin");
     res.setHeader("Strict-Transport-Security", "max-age=31536000; includeSubDomains");
     next();
