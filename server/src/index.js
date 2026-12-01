@@ -36,6 +36,9 @@ import verifyRoutes from "./routes/verify.js";
 import recommendationsRoutes from "./routes/recommendations.js";
 import hrmsConnectRoutes from "./routes/hrms-connect.js";
 import { frameAncestors } from "./hrmsConnect.js";
+import { importHrmsFromSettings, loadSystems, startRegistry } from "./connectedSystems.js";
+import { startCallPruning } from "./connectLog.js";
+import integrationsAdminRoutes from "./routes/integrations-admin.js";
 // import expensesRoutes from "./routes/expenses.js"; // DISABLED: expense feature commented out
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
@@ -68,6 +71,13 @@ async function main() {
   // BEFORE the server takes a new one — so the register runs in signing order.
   // Never fatal: a failure here must not keep the site down.
   await backfillRegister().catch((e) => console.error("[sign-register] backfill failed:", e.message));
+  // Connected systems (Admin → Integrations, HQHB): bring an HRMS connection
+  // still held in the server settings into its row, then load the rows into
+  // memory and keep them fresh. Never fatal — a failure leaves the connection
+  // off (404), it must not keep the site down.
+  await importHrmsFromSettings().catch((e) => console.error("[integrations] could not bring HRMS in:", e.message));
+  await loadSystems().catch((e) => console.error("[integrations] could not load systems:", e.message));
+  startRegistry();
 
   const app = express();
   // One front proxy (nginx/Cloudflare) sits ahead of us, so trust exactly one
@@ -82,9 +92,10 @@ async function main() {
   // the SPA; nginx is the right place for it once tuned.)
   app.use((req, res, next) => {
     res.setHeader("X-Content-Type-Options", "nosniff");
-    // Never inside another site's page — except HRMS's, which shows the signing
-    // screen in a panel (hrmsConnect.frameAncestors: its own addresses, only while
-    // the connection is on). frame-ancestors replaces X-Frame-Options when set.
+    // Never inside another site's page — except a connected system's (HRMS), which
+    // shows the signing screen in a panel (hrmsConnect.frameAncestors: the return
+    // addresses of every system switched on in Admin → Integrations).
+    // frame-ancestors replaces X-Frame-Options when set.
     const frames = frameAncestors();
     if (frames.length) res.setHeader("Content-Security-Policy", `frame-ancestors 'self' ${frames.join(" ")}`);
     else res.setHeader("X-Frame-Options", "DENY");
@@ -132,8 +143,12 @@ async function main() {
   // executives and approvers, not the assistant ea-flow is locked to.
   app.use("/api/ea-cc", eaCcRoutes);
   app.use("/api/shz", shzRoutes);               // "Send for Shz Saab Approval" — WAQF only
-  // HRMS sends approval files to be signed. 404 unless HRMS_CONNECT_SECRET is set.
-  app.use("/api/connect/hrms", hrmsConnectRoutes);
+  // A connected system (HRMS) sends approval files to be signed. 404 unless the
+  // system is set up and switched on in Admin → Integrations (HQHB only).
+  app.use("/api/connect/:system", hrmsConnectRoutes);
+  // Admin → Integrations: the Super Admin alone, HQHB alone. Mounted ahead of
+  // the general admin router so nothing there can answer for these paths.
+  app.use("/api/admin/integrations", integrationsAdminRoutes);
   app.use("/api", adminRoutes);
 
   // Serve built client assets in production
@@ -187,6 +202,7 @@ async function main() {
     startScheduler();
     startRetention(); // HQHB storage periods by request type (retention.js)
     startDiskCachePruning(); // remove disk copies the bucket verifiably holds (diskCache.js)
+    startCallPruning();      // connected systems' activity log: keep 90 days (connectLog.js)
   });
 }
 

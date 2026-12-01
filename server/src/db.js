@@ -1067,6 +1067,94 @@ async function runSchema() {
     CONSTRAINT fk_hrms_request FOREIGN KEY (request_id) REFERENCES requests(id) ON DELETE CASCADE
   ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci`);
 
+  // Admin → Integrations (HQHB): the systems allowed to send documents here for
+  // signing — HRMS first. connectedSystems.js is the only reader and writer.
+  // The key is kept twice: a fingerprint, which incoming calls are checked
+  // against, and a sealed copy (confidential.js) used only to show it to the
+  // Super Admin. org_id + slug is the identity, so two organisations sharing a
+  // database never see each other's systems.
+  // NOTE: every CREATE here comes BEFORE the ALTER below — on a fresh database
+  // an ALTER on a table not yet created stops the server from starting.
+  await tryExec(`CREATE TABLE IF NOT EXISTS connected_systems (
+    id                  VARCHAR(64)  NOT NULL PRIMARY KEY,
+    org_id              VARCHAR(32)  NOT NULL,
+    slug                VARCHAR(40)  NOT NULL,
+    name                VARCHAR(120) NOT NULL,
+    enabled             TINYINT(1)   NOT NULL DEFAULT 1,
+    key_hash            CHAR(64)     NOT NULL,
+    key_sealed          TEXT         DEFAULT NULL,
+    prev_key_hash       CHAR(64)     DEFAULT NULL,
+    prev_key_expires_at BIGINT       DEFAULT NULL,
+    return_origins      TEXT         NOT NULL,
+    created_by          VARCHAR(64)  DEFAULT NULL,
+    created_at          BIGINT       NOT NULL,
+    updated_at          BIGINT       NOT NULL,
+    UNIQUE KEY uq_connected_slug (org_id, slug)
+  ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci`);
+
+  // One row per server-to-server call a connected system made (connectLog.js).
+  // Never the key, the file, the signature or the one-time pass. Kept 90 days.
+  await tryExec(`CREATE TABLE IF NOT EXISTS connect_calls (
+    id          BIGINT       NOT NULL AUTO_INCREMENT PRIMARY KEY,
+    org_id      VARCHAR(32)  NOT NULL,
+    system_slug VARCHAR(40)  NOT NULL,
+    at          BIGINT       NOT NULL,
+    call_name   VARCHAR(60)  NOT NULL,
+    status      SMALLINT     NOT NULL,
+    outcome     VARCHAR(12)  NOT NULL,
+    reason      VARCHAR(60)  DEFAULT NULL,
+    reference   VARCHAR(191) DEFAULT NULL,
+    signer_its  VARCHAR(120) DEFAULT NULL,
+    request_id  VARCHAR(64)  DEFAULT NULL,
+    took_ms     INT          NOT NULL DEFAULT 0,
+    ip          VARCHAR(64)  DEFAULT NULL,
+    bytes_in    BIGINT       DEFAULT NULL,
+    INDEX idx_calls_system_at (org_id, system_slug, at),
+    INDEX idx_calls_request (request_id)
+  ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci`);
+
+  // Calls with a wrong or missing key are counted per caller per hour, not
+  // listed one by one — a stranger hammering the address must not fill the log.
+  await tryExec(`CREATE TABLE IF NOT EXISTS connect_wrong_keys (
+    org_id      VARCHAR(32) NOT NULL,
+    system_slug VARCHAR(40) NOT NULL,
+    hour_start  BIGINT      NOT NULL,
+    ip          VARCHAR(64) NOT NULL,
+    attempts    INT         NOT NULL DEFAULT 0,
+    last_at     BIGINT      NOT NULL,
+    PRIMARY KEY (org_id, system_slug, hour_start, ip)
+  ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci`);
+
+  // Who did what to a connection: set up, key shown, new key, on/off, addresses.
+  await tryExec(`CREATE TABLE IF NOT EXISTS connect_audit (
+    id          BIGINT        NOT NULL AUTO_INCREMENT PRIMARY KEY,
+    org_id      VARCHAR(32)   NOT NULL,
+    system_slug VARCHAR(40)   NOT NULL,
+    at          BIGINT        NOT NULL,
+    actor_id    VARCHAR(64)   DEFAULT NULL,
+    actor_name  VARCHAR(191)  DEFAULT NULL,
+    action      VARCHAR(40)   NOT NULL,
+    detail      VARCHAR(1000) DEFAULT NULL,
+    INDEX idx_audit_system_at (org_id, system_slug, at)
+  ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci`);
+
+  // The one-time passes (hrmsHandoff.js makes this table itself on first use;
+  // made here too so the Integrations screen can read "opened" on a box where
+  // no pass was ever issued). Same definition, so whichever runs first wins.
+  await tryExec(`CREATE TABLE IF NOT EXISTS hrms_handoffs (
+    code_hash   CHAR(64)    NOT NULL PRIMARY KEY,
+    request_id  VARCHAR(64) NOT NULL,
+    user_id     VARCHAR(64) NOT NULL,
+    expires_at  BIGINT      NOT NULL,
+    used_at     BIGINT      DEFAULT NULL,
+    created_at  BIGINT      NOT NULL,
+    INDEX idx_hrms_handoff_request (request_id)
+  ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci`);
+
+  // Which system sent each document. Everything before this column is HRMS's.
+  await tryExec(`ALTER TABLE hrms_documents ADD COLUMN system_slug VARCHAR(40) NOT NULL DEFAULT 'hrms'`);
+  await tryExec(`ALTER TABLE hrms_documents ADD INDEX idx_hrms_system (system_slug, created_at)`);
+
   // One-time, idempotent: redact plaintext passwords already sitting in the Email
   // log from before we started masking welcome / reset email bodies. Safe to run
   // on every boot — redactEmailBody is a no-op once a body is already masked.

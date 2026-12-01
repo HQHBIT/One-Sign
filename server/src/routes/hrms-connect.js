@@ -14,8 +14,14 @@
 //   approves through the very same screens and routes as any other request.
 //   Nothing here signs anything.
 //
-//   Off unless HRMS_CONNECT_SECRET is set: then every route answers 404, as if
-//   it did not exist. See hrmsConnect.js for the settings.
+//   Mounted at /api/connect/:system. The system (hrms) is looked up in the
+//   connected-systems registry first: one that is not set up, or is switched
+//   off in Admin → Integrations, answers 404 on every route, as if it did not
+//   exist. Its key and its return addresses come from that same row.
+//
+//   Every server-to-server call is written to the activity log (connectLog.js)
+//   — what was called and how it ended, never the key, the file or the pass.
+//   A call with a wrong key is counted instead of listed.
 // ============================================================
 import { Router } from "express";
 import multer from "multer";
@@ -27,28 +33,72 @@ import { UPLOAD_CEILING_BYTES, uploadSizeError } from "../uploadLimits.js";
 import { raiseDirectRequest, withdrawRequest, DirectRequestError } from "./requests.js";
 import { sendSignature } from "./users.js";
 import {
-  connectEnabled, bearerMatches, allowedReturnUrl, signUrlFor, hrmsSystemUser, signerByIts,
+  allowedReturnUrl, signUrlFor, hrmsSystemUser, signerByIts,
   parseLines, isPdfBytes, loadDocument, documentView, documentsFor,
 } from "../hrmsConnect.js";
+import { systemBySlug, keyMatches } from "../connectedSystems.js";
+import { recordCall, countWrongKey } from "../connectLog.js";
 
-const router = Router();
+// mergeParams: the :system in the mount path is this router's to read.
+const router = Router({ mergeParams: true });
 const uid = (p) => `${p}_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 7)}`;
 const upload = multer({ storage: multer.memoryStorage(), limits: { fileSize: UPLOAD_CEILING_BYTES } });
 const clip = (v, n) => String(v ?? "").trim().slice(0, n);
 
-// The off switch, ahead of everything.
-router.use((req, res, next) => (connectEnabled() ? next() : res.status(404).json({ error: "Not found" })));
+// The off switch, ahead of everything: no such system, or switched off.
+router.use((req, res, next) => {
+  const system = systemBySlug(req.params.system);
+  if (!system || !Number(system.enabled)) return res.status(404).json({ error: "Not found" });
+  req.system = system;
+  next();
+});
 
-// HRMS's own calls. Checked BEFORE the upload is read, so an unauthenticated
-// caller cannot make the server buffer a file.
+// One line in the activity log per call, written when the answer has gone.
+// Placed BEFORE the key check so the clock covers the whole call; a call that
+// fails the key check is not listed (systemOnly counts it instead). The one
+// call that carries no key — a one-time pass being spent, from a browser — is
+// listed only when the pass was good, for the same reason: anybody can post
+// rubbish to it, and rubbish must not be able to fill the log.
+function logged(callName, { needsKey = true } = {}) {
+  return (req, res, next) => {
+    const started = Date.now();
+    let reason = null, madeId = null;
+    const send = res.json.bind(res);
+    res.json = (body) => {
+      if (body && typeof body === "object") {
+        if (typeof body.error === "string") reason = body.error;
+        if (typeof body.id === "string") madeId = body.id;
+        else if (typeof body.requestId === "string") madeId = body.requestId;
+      }
+      return send(body);
+    };
+    res.on("finish", () => {
+      if (needsKey ? !req.keyAccepted : res.statusCode >= 400) return;
+      recordCall({
+        slug: req.system.slug, callName, status: res.statusCode, reason,
+        reference: req.body?.reference, signerIts: req.body?.signerIts,
+        requestId: req.params.id || madeId, tookMs: Date.now() - started, ip: req.ip,
+        bytesIn: req.file?.size ?? null,
+      });
+    });
+    next();
+  };
+}
+
+// The system's own calls. Checked BEFORE the upload is read, so an
+// unauthenticated caller cannot make the server buffer a file.
 function systemOnly(req, res, next) {
-  if (!bearerMatches(req.headers.authorization)) return res.status(401).json({ error: "unauthorized" });
+  if (!keyMatches(req.system, req.headers.authorization)) {
+    countWrongKey(req.system.slug, req.ip);
+    return res.status(401).json({ error: "unauthorized" });
+  }
+  req.keyAccepted = true;
   next();
 }
 
-// A document HRMS raised here, or 404 — any other request id is not HRMS's to see.
+// A document this system raised here, or 404 — any other request id is not its to see.
 async function hrmsDocument(req, res) {
-  const doc = await loadDocument(req.params.id);
+  const doc = await loadDocument(req.params.id, req.system.slug);
   if (!doc) { res.status(404).json({ error: "not_found" }); return null; }
   return doc;
 }
@@ -57,7 +107,7 @@ const created = (res, code, requestId) =>
   res.status(code).json({ id: requestId, status: "pending", signUrl: signUrlFor(requestId) });
 
 // ---------- 1. send a document ----------
-router.post("/documents", systemOnly, upload.single("file"), async (req, res, next) => {
+router.post("/documents", logged("POST /documents"), systemOnly, upload.single("file"), async (req, res, next) => {
   try {
     const b = req.body || {};
     const file = req.file;
@@ -76,15 +126,15 @@ router.post("/documents", systemOnly, upload.single("file"), async (req, res, ne
     if (!lines) return res.status(400).json({ error: "bad_lines" });
     const returnUrl = clip(b.returnUrl, 1000);
     const hrmsUrl = clip(b.hrmsUrl, 1000) || null;
-    if (!allowedReturnUrl(returnUrl) || (hrmsUrl && !allowedReturnUrl(hrmsUrl))) {
+    if (!allowedReturnUrl(returnUrl, req.system) || (hrmsUrl && !allowedReturnUrl(hrmsUrl, req.system))) {
       return res.status(400).json({ error: "bad_return_url" });
     }
 
     // The same reference while its document is still open: that document again.
     const open = await queryOne(
       `SELECT hd.request_id FROM hrms_documents hd JOIN requests r ON r.id = hd.request_id
-        WHERE hd.reference = ? AND r.status = 'pending' ORDER BY hd.created_at DESC LIMIT 1`,
-      [reference]);
+        WHERE hd.reference = ? AND hd.system_slug = ? AND r.status = 'pending' ORDER BY hd.created_at DESC LIMIT 1`,
+      [reference, req.system.slug]);
     if (open) return created(res, 200, open.request_id);
 
     const signer = await signerByIts(its);
@@ -104,10 +154,10 @@ router.post("/documents", systemOnly, upload.single("file"), async (req, res, ne
       requestType: "general",
     });
     await execute(
-      `INSERT INTO hrms_documents (id, request_id, reference, signer_user_id, title, committee, stage, return_url, hrms_url, created_at)
-       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+      `INSERT INTO hrms_documents (id, request_id, reference, signer_user_id, title, committee, stage, return_url, hrms_url, created_at, system_slug)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
       [uid("hd"), row.id, reference, signer.id, title, clip(b.committee, 255) || null, clip(b.stage, 120) || null,
-        returnUrl, hrmsUrl, Date.now()]
+        returnUrl, hrmsUrl, Date.now(), req.system.slug]
     );
     created(res, 201, row.id);
   } catch (e) {
@@ -117,7 +167,7 @@ router.post("/documents", systemOnly, upload.single("file"), async (req, res, ne
 });
 
 // ---------- 2. where it stands ----------
-router.get("/documents/:id", systemOnly, async (req, res, next) => {
+router.get("/documents/:id", logged("GET /documents/:id"), systemOnly, async (req, res, next) => {
   try {
     const doc = await hrmsDocument(req, res);
     if (doc) res.json(await documentView(doc));
@@ -125,7 +175,7 @@ router.get("/documents/:id", systemOnly, async (req, res, next) => {
 });
 
 // ---------- 3. the signature the signer actually used ----------
-router.get("/documents/:id/signature", systemOnly, async (req, res, next) => {
+router.get("/documents/:id/signature", logged("GET /documents/:id/signature"), systemOnly, async (req, res, next) => {
   try {
     const doc = await hrmsDocument(req, res);
     if (!doc) return;
@@ -137,7 +187,7 @@ router.get("/documents/:id/signature", systemOnly, async (req, res, next) => {
 });
 
 // ---------- 4. the signed PDF ----------
-router.get("/documents/:id/signed", systemOnly, async (req, res, next) => {
+router.get("/documents/:id/signed", logged("GET /documents/:id/signed"), systemOnly, async (req, res, next) => {
   try {
     const doc = await hrmsDocument(req, res);
     if (!doc) return;
@@ -150,7 +200,7 @@ router.get("/documents/:id/signed", systemOnly, async (req, res, next) => {
 });
 
 // ---------- 5. withdraw one still waiting ----------
-router.post("/documents/:id/cancel", systemOnly, async (req, res, next) => {
+router.post("/documents/:id/cancel", logged("POST /documents/:id/cancel"), systemOnly, async (req, res, next) => {
   try {
     const doc = await hrmsDocument(req, res);
     if (!doc) return;
@@ -159,12 +209,12 @@ router.post("/documents/:id/cancel", systemOnly, async (req, res, next) => {
       return res.status(409).json({ error: "not_pending", ...(await documentView(doc)) });
     }
     await withdrawRequest(row);
-    res.json(await documentView(await loadDocument(doc.request_id)));
+    res.json(await documentView(await loadDocument(doc.request_id, req.system.slug)));
   } catch (e) { next(e); }
 });
 
 // ---------- 5b. a one-time pass, so the signer need not sign in again ----------
-router.post("/documents/:id/handoff", systemOnly, async (req, res, next) => {
+router.post("/documents/:id/handoff", logged("POST /documents/:id/handoff"), systemOnly, async (req, res, next) => {
   try {
     const doc = await hrmsDocument(req, res);
     if (!doc) return;
@@ -175,7 +225,7 @@ router.post("/documents/:id/handoff", systemOnly, async (req, res, next) => {
 });
 
 // ---------- 5c. the pass, spent: a sign-in for that one document ----------
-router.post("/handoff", async (req, res, next) => {
+router.post("/handoff", logged("POST /handoff", { needsKey: false }), async (req, res, next) => {
   try {
     const spent = await redeemPass(req.body?.code);
     if (!spent) return res.status(401).json({ error: "pass_invalid", message: "This signing link has expired — open it again from HRMS." });
