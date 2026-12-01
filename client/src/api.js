@@ -464,11 +464,12 @@ export const api = {
   // The answer to a review or a held approval. The card is waiting on it.
   ccSignOff(id) { return this.fetch(`/api/ea-cc/${id}/signoff`, { method: "POST", body: "{}" }); },
 
-  // -------- documents HRMS sent ME to sign --------
-  // 404 when the HRMS connection is off on this box; callers treat that as "none".
-  hrmsMine() { return this.fetch("/api/connect/hrms/mine"); },
-  hrmsHandoff(code) { return this.fetch("/api/connect/hrms/handoff", { method: "POST", body: JSON.stringify({ code }) }); },
-  hrmsReturn(requestId) { return this.fetch(`/api/connect/hrms/return/${encodeURIComponent(requestId)}`); },
+  // -------- documents a connected system (HRMS, FACTS…) sent ME to sign --------
+  // No system in the address: each document says which system it is from. A box
+  // with no connected systems answers an empty list; a failure reads as "none".
+  hrmsMine() { return this.fetch("/api/connected/mine"); },
+  hrmsHandoff(code) { return this.fetch("/api/connected/handoff", { method: "POST", body: JSON.stringify({ code }) }); },
+  hrmsReturn(requestId) { return this.fetch(`/api/connected/return/${encodeURIComponent(requestId)}`); },
   // Issues submitted on the reops form and handed to us — admin only.
   // Report a problem or suggest an improvement from inside the app.
   reportIssue({ message, category, page, files }) {

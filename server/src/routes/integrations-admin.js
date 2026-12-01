@@ -19,7 +19,7 @@ import bcrypt from "bcryptjs";
 import { authRequired } from "../auth.js";
 import {
   isSuperAdmin, allSystems, systemBySlug, loadSystems, createSystem, updateSystem, rotateKey, stopOldKey,
-  revealKey, audit, parseOrigins, canSealKeys, RegistryError,
+  revealKey, audit, parseOrigins, canSealKeys, validSlug, slugFromName, RegistryError,
 } from "../connectedSystems.js";
 import { summary, health, listCalls, listWrongKeys, listDocuments, listChanges } from "../connectLog.js";
 import { guideFor } from "../integrationGuide.js";
@@ -40,6 +40,7 @@ function view(s, now = Date.now()) {
     returnOrigins: parseOrigins(s.return_origins).origins,
     address: `${publicBase()}/api/connect/${s.slug}`,
     hasKey: !!s.key_hash, keyShowable: !!s.key_sealed && canSealKeys(), oldKeyUntil,
+    contactName: s.contact_name || "", contactEmail: s.contact_email || "", notes: s.notes || "",
     createdAt: Number(s.created_at), updatedAt: Number(s.updated_at),
   };
 }
@@ -73,8 +74,9 @@ router.get("/", async (req, res, next) => {
     for (const s of allSystems()) systems.push({ ...view(s), ...(await summary(s.slug)) });
     res.json({
       systems,
-      // Part 1: HRMS is the one system that can be set up from here.
+      // HRMS is offered by name while it is not set up; any other system is added by name.
       canSetUp: systems.some((s) => s.slug === "hrms") ? [] : [{ slug: "hrms", name: "HRMS" }],
+      canAdd: true,
       keysCanBeStored: canSealKeys(),
       siteAddress: publicBase(),
     });
@@ -84,10 +86,16 @@ router.get("/", async (req, res, next) => {
 // ---------- set a system up ----------
 router.post("/", async (req, res, next) => {
   try {
-    const slug = String(req.body?.slug || "").trim().toLowerCase();
-    if (slug !== "hrms") return res.status(400).json({ error: "only_hrms_yet", message: "Only HRMS can be set up for now." });
+    const b = req.body || {};
+    const name = String(b.name || "").trim();
+    // The short name goes into the system's address; made from the name unless given.
+    const slug = String(b.slug || "").trim().toLowerCase() || slugFromName(name);
+    if (!validSlug(slug)) {
+      return res.status(400).json({ error: "bad_slug", message: "The short name must start with a letter and use only small letters, digits and hyphens (2 to 39 characters)." });
+    }
     const { system, key } = await createSystem({
-      slug, name: req.body?.name || "HRMS", returnOrigins: req.body?.returnOrigins ?? "", actor: req.user,
+      slug, name: name || slug.toUpperCase(), returnOrigins: b.returnOrigins ?? "", actor: req.user,
+      contactName: b.contactName, contactEmail: b.contactEmail, notes: b.notes,
     });
     res.status(201).json({ system: view(system), key });
   } catch (e) { fail(res, e, next); }
@@ -105,6 +113,7 @@ router.patch("/:slug", withSystem, async (req, res, next) => {
     if (b.name !== undefined) change.name = b.name;
     if (b.returnOrigins !== undefined) change.returnOrigins = Array.isArray(b.returnOrigins) ? b.returnOrigins.join("\n") : b.returnOrigins;
     if (b.enabled !== undefined) change.enabled = !!b.enabled;
+    for (const k of ["contactName", "contactEmail", "notes"]) if (b[k] !== undefined) change[k] = b[k];
     res.json(view(await updateSystem(req.system.slug, change, req.user)));
   } catch (e) { fail(res, e, next); }
 });

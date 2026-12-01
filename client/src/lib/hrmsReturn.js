@@ -6,7 +6,12 @@
 //   the signer approves or rejects THAT request the browser goes back to the
 //   page HRMS named. The return address comes from SignFlow's own server, which
 //   only ever holds addresses on HRMS's allowed list — never from the URL.
-//   Without from=hrms nothing here does anything.
+//   Without from=<system> nothing here does anything.
+//
+//   HRMS was the first connected system and the names here still say so, but
+//   every one works the same way: FACTS opens ?request=<id>&from=facts, and
+//   the person goes back to FACTS. The system's short name is all the URL
+//   carries; its real name and the return address come from the server.
 //
 //   Shown inside HRMS's own page (its signing panel), the browser does not
 //   navigate: HRMS is told instead, by a message addressed to HRMS's own address
@@ -17,6 +22,27 @@ import { leavingPage } from "./useBackHandler.js";
 import { hrmsPanelMessage } from "./documentOnly.js";
 
 const KEY = "sf_hrms_return";
+const FROM_KEY = "sf_hrms_return_from";
+// A connected system's short name, as Admin → Integrations makes them.
+const SYSTEM = /^[a-z][a-z0-9-]{1,38}$/;
+
+/** The system named in ?from=, or null when it does not look like one. */
+export function cameFrom(params) {
+  const from = params.get("from");
+  return from && SYSTEM.test(from) ? from : null;
+}
+
+/** What to call the system this browser was sent from, before the server has said its name. */
+export function cameFromName() {
+  let slug = null;
+  try { slug = localStorage.getItem(FROM_KEY); } catch { /* storage blocked */ }
+  return slug && SYSTEM.test(slug) ? slug.toUpperCase() : "the system that sent it";
+}
+
+// The note a system's own page listens for when it shows SignFlow in a panel.
+// HRMS's page was built against its own two names; every other system gets the
+// plain ones (server: integrationGuide.panelNotes — keep the two in step).
+const noteType = (slug, what) => (!slug || slug === "hrms" ? `hrms-sign-${what}` : `signflow-sign-${what}`);
 // Set once this page has handed the signer back to HRMS, so a close that
 // follows the approve does not send a second note.
 let handedBack = false;
@@ -25,7 +51,8 @@ let handedBack = false;
 export function rememberHrmsReturn(params) {
   try {
     const id = params.get("request");
-    if (id && params.get("from") === "hrms") localStorage.setItem(KEY, id);
+    const from = cameFrom(params);
+    if (id && from) { localStorage.setItem(KEY, id); localStorage.setItem(FROM_KEY, from); }
   } catch { /* storage blocked: the signer simply stays in SignFlow */ }
 }
 
@@ -51,10 +78,10 @@ export async function returnToHrmsIfDue(requestId) {
   if (!due || due !== requestId) return false;
   try { localStorage.removeItem(KEY); } catch { /* already gone */ }
   try {
-    const { returnUrl } = await api.hrmsReturn(requestId);
+    const { returnUrl, system } = await api.hrmsReturn(requestId);
     if (!returnUrl) return false;
     if (window.parent !== window) {
-      window.parent.postMessage(hrmsPanelMessage("hrms-sign-done", requestId), new URL(returnUrl).origin);
+      window.parent.postMessage(hrmsPanelMessage(noteType(system?.slug, "done"), requestId), new URL(returnUrl).origin);
       handedBack = true;
       return true;
     }
@@ -76,10 +103,10 @@ export async function leaveHrmsDocument(requestId) {
   if (handedBack || !requestId) return;
   handedBack = true;
   try {
-    const { returnUrl } = await api.hrmsReturn(requestId);
+    const { returnUrl, system } = await api.hrmsReturn(requestId);
     if (!returnUrl) return;
     if (window.parent !== window) {
-      window.parent.postMessage(hrmsPanelMessage("hrms-sign-closed", requestId), new URL(returnUrl).origin);
+      window.parent.postMessage(hrmsPanelMessage(noteType(system?.slug, "closed"), requestId), new URL(returnUrl).origin);
       return;
     }
     leavingPage();

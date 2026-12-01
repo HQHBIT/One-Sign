@@ -1151,6 +1151,11 @@ async function runSchema() {
     INDEX idx_hrms_handoff_request (request_id)
   ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci`);
 
+  // What the other system's owner told us, kept beside its connection.
+  await tryExec(`ALTER TABLE connected_systems ADD COLUMN contact_name VARCHAR(191) DEFAULT NULL`);
+  await tryExec(`ALTER TABLE connected_systems ADD COLUMN contact_email VARCHAR(191) DEFAULT NULL`);
+  await tryExec(`ALTER TABLE connected_systems ADD COLUMN notes TEXT`);
+
   // Which system sent each document. Everything before this column is HRMS's.
   await tryExec(`ALTER TABLE hrms_documents ADD COLUMN system_slug VARCHAR(40) NOT NULL DEFAULT 'hrms'`);
   await tryExec(`ALTER TABLE hrms_documents ADD INDEX idx_hrms_system (system_slug, created_at)`);

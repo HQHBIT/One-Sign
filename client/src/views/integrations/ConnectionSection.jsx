@@ -115,6 +115,8 @@ export function ConnectionSection({ system, onChange, reload, notify }) {
 
       <ReturnAddresses system={system} onChange={onChange} notify={notify} />
 
+      <SystemDetails system={system} onChange={onChange} notify={notify} />
+
       {ask && (
         <PasswordAgain
           title={ask === "show" ? "Show the key" : "Make a new key"}
@@ -172,6 +174,64 @@ function PasswordAgain({ title, note, action, onClose, onSubmit }) {
         </div>
       </form>
     </ModalShell>
+  );
+}
+
+// What the other system's owner told us — kept beside the connection so the
+// next person does not have to ask again. None of it affects how the
+// connection works.
+function SystemDetails({ system, onChange, notify }) {
+  const saved = { name: system.name, contactName: system.contactName || "", contactEmail: system.contactEmail || "", notes: system.notes || "" };
+  const [v, setV] = useState(saved);
+  const [busy, setBusy] = useState(false);
+  const [err, setErr] = useState(null);
+  const key = JSON.stringify(saved);
+  useEffect(() => { setV(JSON.parse(key)); }, [key]);
+  const dirty = JSON.stringify({ ...v, name: v.name.trim(), contactName: v.contactName.trim(), contactEmail: v.contactEmail.trim(), notes: v.notes.trim() }) !== key;
+  const set = (k) => (e) => setV((p) => ({ ...p, [k]: e.target.value }));
+
+  const save = async () => {
+    setBusy(true); setErr(null);
+    try { onChange(await api.integrationUpdate(system.slug, v)); notify?.("Details saved", "info"); }
+    catch (e) { setErr(say(e, "Could not save")); }
+    setBusy(false);
+  };
+
+  return (
+    <div className="card p-5">
+      <div className="text-xs tracking-wider uppercase opacity-60">About this system</div>
+      <div className="grid sm:grid-cols-2 gap-4 mt-3">
+        <div>
+          <label className="text-xs opacity-60">Name (what signers see as the sender)</label>
+          <input className="w-full mt-1" value={v.name} onChange={set("name")} maxLength={120} />
+        </div>
+        <div>
+          <label className="text-xs opacity-60">Short name (in its address — cannot be changed)</label>
+          <input className="w-full mt-1 font-mono text-sm" value={system.slug} disabled />
+        </div>
+        <div>
+          <label className="text-xs opacity-60">Owner / contact person</label>
+          <input className="w-full mt-1" value={v.contactName} onChange={set("contactName")} placeholder="Who runs this system" maxLength={191} />
+        </div>
+        <div>
+          <label className="text-xs opacity-60">Owner&apos;s email</label>
+          <input className="w-full mt-1" type="email" value={v.contactEmail} onChange={set("contactEmail")} placeholder="name@example.org" maxLength={191} />
+        </div>
+      </div>
+      <div className="mt-4">
+        <label className="text-xs opacity-60">Notes</label>
+        <textarea className="w-full mt-1 text-sm" rows={3} value={v.notes} onChange={set("notes")}
+          placeholder="Anything worth remembering: test and live addresses, who was given the key and when, go-live date…" />
+      </div>
+      <div className="text-xs opacity-60 mt-2">Never write a key here. Renaming changes the sender name on documents sent from now on.</div>
+      {err && <div className="text-sm mt-3" style={{ color: "var(--c-rust)" }}>{err}</div>}
+      {dirty && (
+        <div className="flex justify-end gap-2 mt-3">
+          <button className="btn-ghost text-sm" onClick={() => { setV(saved); setErr(null); }}>Undo</button>
+          <button className="btn-primary text-sm" disabled={busy || !v.name.trim()} onClick={save}>{busy ? "Saving…" : "Save details"}</button>
+        </div>
+      )}
+    </div>
   );
 }
 

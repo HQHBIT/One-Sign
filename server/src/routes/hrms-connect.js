@@ -27,14 +27,14 @@ import { Router } from "express";
 import multer from "multer";
 import { execute, queryOne } from "../db.js";
 import { authRequired, signScopedToken } from "../auth.js";
-import { createPass, redeemPass, PASS_TTL_MS } from "../hrmsHandoff.js";
+import { createPass, redeemPass, peekPass, PASS_TTL_MS } from "../hrmsHandoff.js";
 import { readStored } from "../filestore.js";
 import { UPLOAD_CEILING_BYTES, uploadSizeError } from "../uploadLimits.js";
 import { raiseDirectRequest, withdrawRequest, DirectRequestError } from "./requests.js";
 import { sendSignature } from "./users.js";
 import {
-  allowedReturnUrl, signUrlFor, hrmsSystemUser, signerByIts,
-  parseLines, isPdfBytes, loadDocument, documentView, documentsFor,
+  allowedReturnUrl, signUrlFor, systemUserFor, signerByIts,
+  parseLines, isPdfBytes, loadDocument, documentView, documentsFor, returnFor, systemOfRequest,
 } from "../hrmsConnect.js";
 import { systemBySlug, keyMatches } from "../connectedSystems.js";
 import { recordCall, countWrongKey } from "../connectLog.js";
@@ -103,8 +103,8 @@ async function hrmsDocument(req, res) {
   return doc;
 }
 
-const created = (res, code, requestId) =>
-  res.status(code).json({ id: requestId, status: "pending", signUrl: signUrlFor(requestId) });
+const created = (req, res, code, requestId) =>
+  res.status(code).json({ id: requestId, status: "pending", signUrl: signUrlFor(requestId, req.system.slug) });
 
 // ---------- 1. send a document ----------
 router.post("/documents", logged("POST /documents"), systemOnly, upload.single("file"), async (req, res, next) => {
@@ -125,7 +125,9 @@ router.post("/documents", logged("POST /documents"), systemOnly, upload.single("
     const lines = parseLines(b.lines);
     if (!lines) return res.status(400).json({ error: "bad_lines" });
     const returnUrl = clip(b.returnUrl, 1000);
-    const hrmsUrl = clip(b.hrmsUrl, 1000) || null;
+    // The system's own page for this document. HRMS calls the field hrmsUrl;
+    // systemUrl is the same thing under a name that fits any system.
+    const hrmsUrl = clip(b.hrmsUrl, 1000) || clip(b.systemUrl, 1000) || null;
     if (!allowedReturnUrl(returnUrl, req.system) || (hrmsUrl && !allowedReturnUrl(hrmsUrl, req.system))) {
       return res.status(400).json({ error: "bad_return_url" });
     }
@@ -135,13 +137,13 @@ router.post("/documents", logged("POST /documents"), systemOnly, upload.single("
       `SELECT hd.request_id FROM hrms_documents hd JOIN requests r ON r.id = hd.request_id
         WHERE hd.reference = ? AND hd.system_slug = ? AND r.status = 'pending' ORDER BY hd.created_at DESC LIMIT 1`,
       [reference, req.system.slug]);
-    if (open) return created(res, 200, open.request_id);
+    if (open) return created(req, res, 200, open.request_id);
 
     const signer = await signerByIts(its);
     if (!signer) return res.status(409).json({ error: "unknown_signer" });
 
-    const title = clip(b.title, 200) || "HRMS document";
-    const system = await hrmsSystemUser();
+    const title = clip(b.title, 200) || `${req.system.name} document`;
+    const system = await systemUserFor(req.system);
     const row = await raiseDirectRequest({
       user: system,
       file: { buffer: file.buffer, originalname: /\.pdf$/i.test(title) ? title : `${title}.pdf` },
@@ -159,7 +161,7 @@ router.post("/documents", logged("POST /documents"), systemOnly, upload.single("
       [uid("hd"), row.id, reference, signer.id, title, clip(b.committee, 255) || null, clip(b.stage, 120) || null,
         returnUrl, hrmsUrl, Date.now(), req.system.slug]
     );
-    created(res, 201, row.id);
+    created(req, res, 201, row.id);
   } catch (e) {
     if (e instanceof DirectRequestError) return res.status(e.status).json({ error: "rejected_document", message: e.message });
     next(e);
@@ -220,32 +222,38 @@ router.post("/documents/:id/handoff", logged("POST /documents/:id/handoff"), sys
     if (!doc) return;
     if (doc.request_status !== "pending") return res.status(409).json({ error: "not_pending", ...(await documentView(doc)) });
     const code = await createPass(doc.request_id, doc.signer_user_id);
-    res.json({ expiresIn: Math.round(PASS_TTL_MS / 1000), signUrl: `${signUrlFor(doc.request_id)}&handoff=${encodeURIComponent(code)}` });
+    res.json({ expiresIn: Math.round(PASS_TTL_MS / 1000), signUrl: `${signUrlFor(doc.request_id, req.system.slug)}&handoff=${encodeURIComponent(code)}` });
   } catch (e) { next(e); }
 });
 
 // ---------- 5c. the pass, spent: a sign-in for that one document ----------
 router.post("/handoff", logged("POST /handoff", { needsKey: false }), async (req, res, next) => {
   try {
-    const spent = await redeemPass(req.body?.code);
-    if (!spent) return res.status(401).json({ error: "pass_invalid", message: "This signing link has expired — open it again from HRMS." });
+    // A pass for another system's document is not this address's to spend —
+    // checked BEFORE spending, so the signer's link is not used up for nothing.
+    const forDoc = await peekPass(req.body?.code);
+    const ours = forDoc && (await systemOfRequest(forDoc))?.slug === req.system.slug;
+    const spent = ours ? await redeemPass(req.body?.code) : null;
+    if (!spent) return res.status(401).json({ error: "pass_invalid", message: `This signing link has expired — open it again from ${req.system.name}.` });
     res.json({ token: signScopedToken(spent.userId, spent.requestId), requestId: spent.requestId });
   } catch (e) { next(e); }
 });
 
-// ---------- 6. the signed-in person's HRMS documents ----------
+// 5c, 6 and 7 are the signer's own screens asking. The app now uses the same
+// three under /api/connected (routes/connected-signer.js), which need no
+// system in the address; these stay for a browser still running an older build.
+
+// ---------- 6. the signed-in person's documents from this system ----------
 router.get("/mine", authRequired, async (req, res, next) => {
-  try { res.json(await documentsFor(req.user.id)); } catch (e) { next(e); }
+  try { res.json(await documentsFor(req.user.id, req.system.slug)); } catch (e) { next(e); }
 });
 
 // ---------- 7. where to send the signer back to ----------
 router.get("/return/:requestId", authRequired, async (req, res, next) => {
   try {
-    const row = await queryOne(
-      "SELECT return_url FROM hrms_documents WHERE request_id = ? AND signer_user_id = ?",
-      [req.params.requestId, req.user.id]);
-    if (!row) return res.status(404).json({ error: "not_found" });
-    res.json({ returnUrl: row.return_url });
+    const back = await returnFor(req.params.requestId, req.user.id, req.system.slug);
+    if (!back) return res.status(404).json({ error: "not_found" });
+    res.json({ returnUrl: back.returnUrl });
   } catch (e) { next(e); }
 });
 

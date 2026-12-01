@@ -84,6 +84,26 @@ export function parseOrigins(text) {
 
 export const validSlug = (s) => typeof s === "string" && /^[a-z][a-z0-9-]{1,38}$/.test(s);
 
+/** A short name made from the system's name: "FACTS" → "facts", "Finance App 2" → "finance-app-2". */
+export function slugFromName(name) {
+  const s = String(name ?? "").toLowerCase().normalize("NFKD").replace(/[^a-z0-9]+/g, "-").replace(/^[^a-z]+/, "").replace(/-+$/, "").slice(0, 39).replace(/-+$/, "");
+  return validSlug(s) ? s : "";
+}
+
+// The details the other system's owner gave us. Each is optional.
+const EMAIL = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
+function cleanDetails({ contactName, contactEmail, notes }) {
+  const out = {};
+  if (contactName !== undefined) out.contact_name = String(contactName ?? "").trim().slice(0, 191) || null;
+  if (contactEmail !== undefined) {
+    const e = String(contactEmail ?? "").trim().slice(0, 191);
+    if (e && !EMAIL.test(e)) throw new RegistryError("bad_email", "That does not look like an email address");
+    out.contact_email = e || null;
+  }
+  if (notes !== undefined) out.notes = String(notes ?? "").trim().slice(0, 4000) || null;
+  return out;
+}
+
 // ---------- the in-memory copy ----------
 let cache = new Map(); // slug → row (this box's organisation only)
 
@@ -132,7 +152,8 @@ const uid = () => `cs_${Date.now().toString(36)}_${crypto.randomBytes(4).toStrin
  * HRMS already holds; `allowUnsealed` lets that import go ahead on a box with no
  * encryption key (the connection keeps working; the key just cannot be shown).
  */
-export async function createSystem({ slug, name, returnOrigins, actor = null, key = null, allowUnsealed = false, action = "set_up" }) {
+export async function createSystem({ slug, name, returnOrigins, actor = null, key = null, allowUnsealed = false, action = "set_up",
+  contactName, contactEmail, notes }) {
   if (!integrationsHere()) throw new RegistryError("not_here", "Integrations are not available on this site", 404);
   if (!validSlug(slug)) throw new RegistryError("bad_slug", "The short name may use small letters, digits and hyphens only");
   const cleanName = String(name || "").trim().slice(0, 120);
@@ -145,28 +166,31 @@ export async function createSystem({ slug, name, returnOrigins, actor = null, ke
   if (!canSealKeys() && !allowUnsealed) {
     throw new RegistryError("no_encryption_key", "This server has no encryption key, so a key cannot be stored safely. Ask DevOps to set CONFIDENTIAL_KEY.", 503);
   }
+  const details = cleanDetails({ contactName, contactEmail, notes });
   const theKey = key ? String(key).trim() : newKey();
   const now = Date.now();
   await execute(
-    `INSERT INTO connected_systems (id, org_id, slug, name, enabled, key_hash, key_sealed, return_origins, created_by, created_at, updated_at)
-     VALUES (?, ?, ?, ?, 1, ?, ?, ?, ?, ?, ?)`,
+    `INSERT INTO connected_systems (id, org_id, slug, name, enabled, key_hash, key_sealed, return_origins, created_by, created_at, updated_at,
+                                     contact_name, contact_email, notes)
+     VALUES (?, ?, ?, ?, 1, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
     [uid(), deploymentOrg(), slug, cleanName, hashKey(theKey), canSealKeys() ? seal(theKey) : null,
-      origins.join(", "), actor?.id || null, now, now]
+      origins.join(", "), actor?.id || null, now, now,
+      details.contact_name ?? null, details.contact_email ?? null, details.notes ?? null]
   );
   await audit(slug, actor, action, origins.length ? `Return addresses: ${origins.join(", ")}` : "No return address yet");
   await loadSystems();
   return { system: systemBySlug(slug), key: theKey };
 }
 
-/** Name, return addresses, on/off. Each change is its own line in the history. */
-export async function updateSystem(slug, { name, returnOrigins, enabled } = {}, actor = null) {
+/** Name, return addresses, on/off, the owner's details. Each change is its own line in the history. */
+export async function updateSystem(slug, { name, returnOrigins, enabled, contactName, contactEmail, notes } = {}, actor = null) {
   const cur = await queryOne("SELECT * FROM connected_systems WHERE org_id = ? AND slug = ?", [deploymentOrg(), slug]);
   if (!cur) throw new RegistryError("not_found", "No such system", 404);
-  const sets = [], vals = [], notes = [];
+  const sets = [], vals = [], changes = [];
   if (name !== undefined) {
     const n = String(name || "").trim().slice(0, 120);
     if (!n) throw new RegistryError("bad_name", "The system needs a name");
-    if (n !== cur.name) { sets.push("name = ?"); vals.push(n); notes.push(["renamed", `${cur.name} → ${n}`]); }
+    if (n !== cur.name) { sets.push("name = ?"); vals.push(n); changes.push(["renamed", `${cur.name} → ${n}`]); }
   }
   if (returnOrigins !== undefined) {
     const { origins, rejected } = parseOrigins(returnOrigins);
@@ -174,16 +198,23 @@ export async function updateSystem(slug, { name, returnOrigins, enabled } = {}, 
     const next = origins.join(", ");
     if (next !== cur.return_origins) {
       sets.push("return_origins = ?"); vals.push(next);
-      notes.push(["addresses_changed", `${cur.return_origins || "(none)"} → ${next || "(none)"}`]);
+      changes.push(["addresses_changed", `${cur.return_origins || "(none)"} → ${next || "(none)"}`]);
     }
   }
   if (enabled !== undefined) {
     const on = enabled ? 1 : 0;
-    if (on !== Number(cur.enabled)) { sets.push("enabled = ?"); vals.push(on); notes.push([on ? "switched_on" : "switched_off", null]); }
+    if (on !== Number(cur.enabled)) { sets.push("enabled = ?"); vals.push(on); changes.push([on ? "switched_on" : "switched_off", null]); }
+  }
+  const details = cleanDetails({ contactName, contactEmail, notes });
+  const touched = Object.keys(details).filter((k) => (details[k] ?? null) !== (cur[k] ?? null));
+  if (touched.length) {
+    for (const k of touched) { sets.push(`${k} = ?`); vals.push(details[k]); }
+    const words = { contact_name: "owner's name", contact_email: "owner's email", notes: "notes" };
+    changes.push(["details_changed", touched.map((k) => words[k]).join(", ")]);
   }
   if (sets.length) {
     await execute(`UPDATE connected_systems SET ${sets.join(", ")}, updated_at = ? WHERE id = ?`, [...vals, Date.now(), cur.id]);
-    for (const [action, detail] of notes) await audit(slug, actor, action, detail);
+    for (const [action, detail] of changes) await audit(slug, actor, action, detail);
   }
   await loadSystems();
   return systemBySlug(slug);

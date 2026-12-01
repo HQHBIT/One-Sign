@@ -24,7 +24,7 @@ export const ERROR_WORDS = [
   ["bad_signer_its", "400", "signerIts was empty.", "Send the ITS number of the person who must sign."],
   ["bad_reference", "400", "reference was empty.", "Send your own reference for the document (any text, up to 191 characters)."],
   ["bad_lines", "400", "lines is missing or a box in it is unusable.", "Send 1 to 20 boxes, each with page, x, y, w, h, all inside the page. See “Where the signature goes”."],
-  ["bad_return_url", "400", "returnUrl (or hrmsUrl) is not on an address SignFlow has on file for you.", "Use a page on your registered address, or ask the SignFlow administrator to add the new address."],
+  ["bad_return_url", "400", "returnUrl (or your document's page address) is not on an address SignFlow has on file for you.", "Use a page on your registered address, or ask the SignFlow administrator to add the new address."],
   ["unknown_signer", "409", "Nobody active in SignFlow has that ITS number.", "Check the number. The person needs an active SignFlow account carrying that ITS number."],
   ["rejected_document", "400–422", "SignFlow could not accept the document (the message says why).", "Read the message; usually the PDF is damaged or protected."],
   ["not_found", "404", "No document of yours has that id.", "Use the id SignFlow returned when you sent the document."],
@@ -33,6 +33,14 @@ export const ERROR_WORDS = [
   ["pass_invalid", "401", "The one-time signing link was already used or is older than two minutes.", "Ask for a new pass and open the new link."],
 ];
 
+// The notes SignFlow posts to the page that shows it in a panel (client:
+// lib/hrmsReturn.js sends them). HRMS's page listens for its own two names.
+export function panelNotes(slug) {
+  return slug === "hrms"
+    ? { done: "hrms-sign-done", closed: "hrms-sign-closed" }
+    : { done: "signflow-sign-done", closed: "signflow-sign-closed" };
+}
+
 export function guideFor(system, publicUrl) {
   const site = String(publicUrl || "").replace(/\/+$/, "");
   const baseUrl = `${site}/api/connect/${system.slug}`;
@@ -40,6 +48,10 @@ export function guideFor(system, publicUrl) {
   const returns = parseOrigins(system.return_origins).origins;
   const yours = returns[0] || "https://your-system.example.org";
   const auth = `Authorization: Bearer ${KEY_WORDS}`;
+  // HRMS was built against these two names; every other system gets the plain ones.
+  const isHrms = system.slug === "hrms";
+  const urlField = isHrms ? "hrmsUrl" : "systemUrl";
+  const notes = panelNotes(system.slug);
 
   const sections = [
     {
@@ -93,7 +105,7 @@ export function guideFor(system, publicUrl) {
           ["stage", "no", "Shown to the signer as a note."],
           ["lines", "yes", "Where the signature goes: a JSON list of boxes. See section 5."],
           ["returnUrl", "yes", "The page on your system to send the person back to after they sign or decline."],
-          ["hrmsUrl", "no", "A page on your system for this document, shown as a link in the signer's SignFlow list."],
+          [urlField, "no", "A page on your system for this document, shown as a link in the signer's SignFlow list."],
         ] } },
         { code: `curl -X POST "${baseUrl}/documents" \\\n  -H "${auth}" \\\n  -F "file=@approval.pdf;type=application/pdf" \\\n  -F "signerIts=30443308" \\\n  -F "reference=committee:42:stage:3" \\\n  -F "title=Approval file — Finance committee" \\\n  -F 'lines=[{"page":2,"x":10,"y":80,"w":25,"h":6}]' \\\n  -F "returnUrl=${yours}/approvals/42"` },
         { p: "Answer — 201 when filed, 200 when the same reference was already waiting:" },
@@ -166,7 +178,13 @@ export function guideFor(system, publicUrl) {
       body: [
         { p: "You may open signUrl in a new tab, or show it inside a panel (an iframe) on your own page. SignFlow allows itself to be framed only by the address(es) on file for you:" },
         { code: returns.length ? returns.join("\n") : "(none on file yet)" },
-        { p: "From any other address the browser will refuse to show it. When the person finishes, SignFlow sends that frame or tab to your returnUrl." },
+        { p: "From any other address the browser will refuse to show it." },
+        { p: "Opened in a tab, SignFlow sends the browser to your returnUrl when the person finishes. Shown inside a panel on your page, it does not navigate: it posts a note to your page instead, addressed to your returnUrl's address only, and your page closes the panel:" },
+        { code: `window.addEventListener("message", (e) => {\n  if (e.origin !== "${site}") return;            // only SignFlow\n  const m = e.data || {};\n  if (m.source !== "signflow") return;\n  if (m.type === "${notes.done}") { /* signed or declined: close the panel, ask where document m.requestId stands */ }\n  if (m.type === "${notes.closed}") { /* closed without finishing: close the panel */ }\n});` },
+        { table: { head: ["Note", "Meaning"], rows: [
+          [notes.done, "The person signed or declined. Ask where the document stands (4.2)."],
+          [notes.closed, "The person closed the document without finishing. It is still waiting."],
+        ] } },
       ],
     },
     {

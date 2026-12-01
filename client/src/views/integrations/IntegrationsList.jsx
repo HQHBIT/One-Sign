@@ -1,5 +1,5 @@
 import { useEffect, useState } from "react";
-import { Plug, ChevronRight, AlertTriangle } from "lucide-react";
+import { Plug, ChevronRight, AlertTriangle, Plus } from "lucide-react";
 import { api } from "../../api.js";
 import { BackHeader } from "../../components/BackHeader.jsx";
 import { ModalShell } from "../../components/ModalShell.jsx";
@@ -21,9 +21,9 @@ import { ago, say } from "./format.js";
 //   only ever reached by that account.
 // ============================================================
 export function IntegrationsList({ back, notify }) {
-  const [data, setData] = useState(null);   // { systems, canSetUp, keysCanBeStored, siteAddress }
+  const [data, setData] = useState(null);   // { systems, canSetUp, canAdd, keysCanBeStored, siteAddress }
   const [open, setOpen] = useState(null);   // slug
-  const [setUp, setSetUp] = useState(null); // { slug, name } being set up
+  const [setUp, setSetUp] = useState(null); // { slug, name } being set up — or {} for a system of any name
   const [fresh, setFresh] = useState(null); // { name, key } just made — shown once
 
   const load = () => api.integrationsList().then(setData)
@@ -36,10 +36,15 @@ export function IntegrationsList({ back, notify }) {
   return (
     <div>
       <BackHeader back={back} title="Integrations"
-        step={data ? `${data.systems.length} system${data.systems.length === 1 ? "" : "s"}` : "Loading…"} />
+        step={data ? `${data.systems.length} system${data.systems.length === 1 ? "" : "s"}` : "Loading…"}
+        actions={data?.canAdd ? (
+          <button className="btn-primary text-sm" disabled={data.keysCanBeStored === false} onClick={() => setSetUp({})}>
+            <Plus size={14} /> Add system
+          </button>
+        ) : null} />
       <div className="text-sm opacity-60 mt-2 max-w-3xl">
         Other systems send documents here for a named person to sign, then collect the signed copy.
-        Each one has its own key, and everything it does is recorded.
+        Each one has its own key, and everything it does is recorded. Add a system to get its key and the hand-over guide for its owner.
       </div>
 
       {data && data.keysCanBeStored === false && (
@@ -93,7 +98,7 @@ export function IntegrationsList({ back, notify }) {
         ))}
       </div>
 
-      {setUp && <SetUpDialog system={setUp} onClose={() => setSetUp(null)}
+      {setUp && <SetUpDialog system={setUp} siteAddress={data?.siteAddress || ""} taken={data?.systems.map((s) => s.slug) || []} onClose={() => setSetUp(null)}
         onDone={(r) => { setSetUp(null); setFresh({ name: r.system.name, slug: r.system.slug, key: r.key }); load(); }} />}
       {fresh && (
         <ModalShell title={`${fresh.name} is set up`} subtitle="Hand this key to the system's owner" onClose={() => setFresh(null)}>
@@ -118,31 +123,96 @@ function Num({ n, label, warn, bad }) {
   );
 }
 
-function SetUpDialog({ system, onClose, onDone }) {
+// The short name a system gets in its address, made from its name:
+// "FACTS" → "facts", "Finance App 2" → "finance-app-2". (Server: connectedSystems.slugFromName.)
+const VALID_SLUG = /^[a-z][a-z0-9-]{1,38}$/;
+const slugFrom = (name) => String(name || "").toLowerCase().normalize("NFKD").replace(/[^a-z0-9]+/g, "-")
+  .replace(/^[^a-z]+/, "").replace(/-+$/, "").slice(0, 39).replace(/-+$/, "");
+
+// Set up a system. `system` names it (HRMS, offered while it is not set up);
+// an empty one means a system of any name — FACTS — typed here.
+function SetUpDialog({ system, siteAddress, taken, onClose, onDone }) {
+  const fixed = !!system.slug;
+  const [name, setName] = useState(system.name || "");
+  const [slug, setSlug] = useState(system.slug || "");
+  const [slugTouched, setSlugTouched] = useState(false);
   const [address, setAddress] = useState("");
+  const [contactName, setContactName] = useState("");
+  const [contactEmail, setContactEmail] = useState("");
+  const [notes, setNotes] = useState("");
   const [busy, setBusy] = useState(false);
   const [err, setErr] = useState(null);
+
+  const theSlug = fixed ? system.slug : (slugTouched ? slug : slugFrom(name));
+  const slugProblem = !theSlug ? null
+    : !VALID_SLUG.test(theSlug) ? "Start with a letter; small letters, digits and hyphens only (2 to 39)."
+    : taken.includes(theSlug) ? "A system with this short name already exists."
+    : null;
+  const ready = name.trim() && theSlug && !slugProblem;
+  const shown = name.trim() || "the system";
+
   const submit = async (e) => {
     e.preventDefault();
+    if (!ready) return;
     setBusy(true); setErr(null);
-    try { onDone(await api.integrationsCreate({ slug: system.slug, name: system.name, returnOrigins: address })); }
-    catch (ex) { setErr(say(ex, "Could not set it up")); setBusy(false); }
+    try {
+      onDone(await api.integrationsCreate({ slug: theSlug, name: name.trim(), returnOrigins: address, contactName, contactEmail, notes }));
+    } catch (ex) { setErr(say(ex, "Could not set it up")); setBusy(false); }
   };
+
   return (
-    <ModalShell title={`Set up ${system.name}`} subtitle="Creates its key and switches the connection on" onClose={onClose}>
+    <ModalShell title={fixed ? `Set up ${system.name}` : "Add a system"} subtitle="Creates its key and switches the connection on" onClose={onClose}>
       <form onSubmit={submit} className="space-y-4">
+        {!fixed && (
+          <div className="grid sm:grid-cols-2 gap-4">
+            <div>
+              <label className="text-xs tracking-wider uppercase opacity-60">Name</label>
+              <input className="w-full mt-1" value={name} onChange={(e) => setName(e.target.value)} placeholder="FACTS" maxLength={120} autoFocus />
+              <div className="text-xs opacity-60 mt-1.5">What signers see as the sender of its documents.</div>
+            </div>
+            <div>
+              <label className="text-xs tracking-wider uppercase opacity-60">Short name</label>
+              <input className="w-full mt-1 font-mono text-sm" value={theSlug} maxLength={39} spellCheck={false}
+                onChange={(e) => { setSlugTouched(true); setSlug(e.target.value.toLowerCase()); }} placeholder="facts" />
+              <div className="text-xs mt-1.5" style={slugProblem ? { color: "var(--c-rust)" } : { opacity: 0.6 }}>
+                {slugProblem || "Goes into its address. Cannot be changed later."}
+              </div>
+            </div>
+          </div>
+        )}
+        {theSlug && !slugProblem && (
+          <div className="p-3 rounded text-xs" style={{ backgroundColor: "var(--c-ink-08)" }}>
+            <span className="opacity-60">SignFlow&apos;s address for {shown}: </span>
+            <span className="font-mono break-all">{siteAddress}/api/connect/{theSlug}</span>
+          </div>
+        )}
         <div>
-          <label className="text-xs tracking-wider uppercase opacity-60">{system.name}&apos;s web address</label>
-          <input className="w-full mt-1" value={address} onChange={(e) => setAddress(e.target.value)} placeholder="https://hrms.example.org" autoFocus />
+          <label className="text-xs tracking-wider uppercase opacity-60">{shown}&apos;s web address</label>
+          <textarea className="w-full mt-1 font-mono text-sm" rows={2} value={address} onChange={(e) => setAddress(e.target.value)}
+            placeholder={"https://facts.example.org"} spellCheck={false} autoFocus={fixed} />
           <div className="text-xs opacity-60 mt-1.5">
-            Where {system.name} runs. SignFlow only sends people back to this address, and only this address may show the signing screen inside its own pages.
+            Where it runs — one per line if it has a test and a live address. SignFlow only sends people back to these, and only these may show the signing screen inside their own pages.
             You can leave it empty and add it later, but documents are refused until one is on file.
           </div>
+        </div>
+        <div className="grid sm:grid-cols-2 gap-4">
+          <div>
+            <label className="text-xs tracking-wider uppercase opacity-60">Owner / contact person</label>
+            <input className="w-full mt-1" value={contactName} onChange={(e) => setContactName(e.target.value)} placeholder="Optional" maxLength={191} />
+          </div>
+          <div>
+            <label className="text-xs tracking-wider uppercase opacity-60">Owner&apos;s email</label>
+            <input className="w-full mt-1" type="email" value={contactEmail} onChange={(e) => setContactEmail(e.target.value)} placeholder="Optional" maxLength={191} />
+          </div>
+        </div>
+        <div>
+          <label className="text-xs tracking-wider uppercase opacity-60">Notes</label>
+          <textarea className="w-full mt-1 text-sm" rows={2} value={notes} onChange={(e) => setNotes(e.target.value)} placeholder="Optional — anything worth remembering about this connection" />
         </div>
         {err && <div className="text-sm" style={{ color: "var(--c-rust)" }}>{err}</div>}
         <div className="flex justify-end gap-2">
           <button type="button" className="btn-ghost text-sm" onClick={onClose}>Cancel</button>
-          <button type="submit" className="btn-primary text-sm" disabled={busy}>{busy ? "Setting up…" : "Set up and make the key"}</button>
+          <button type="submit" className="btn-primary text-sm" disabled={busy || !ready}>{busy ? "Setting up…" : "Set up and make the key"}</button>
         </div>
       </form>
     </ModalShell>
