@@ -71,6 +71,7 @@ import { WhatsNewOnSignIn, WhatsNewLibrary } from "./components/WhatsNew.jsx";
 import { useHrmsDocuments, hrmsTiles, HrmsDocumentsList } from "./components/HrmsDocuments.jsx";
 import { rememberHrmsReturn, returnToHrmsIfDue, isHrmsContext, isHrmsReturnDue, leaveHrmsDocument } from "./lib/hrmsReturn.js";
 import { HrmsDocumentOnly } from "./components/HrmsDocumentOnly.jsx";
+import { documentFrame } from "./lib/documentOnly.js";
 import { HrmsSigningBanner } from "./components/HrmsSigningBanner.jsx";
 
 // A file dropped outside an upload area must not replace the app with the PDF.
@@ -1867,8 +1868,8 @@ function PreviewDrawer({ req, onClose, users, teams, user, fullPage = false }) {
   const markers = req.hasSignedFile ? [] : buildWorkflowMarkers(req, teams);
 
   return (
-    <div className="fixed inset-0 z-40 flex items-stretch justify-end" style={{ backgroundColor: "rgba(15,26,46,.5)" }} onClick={onClose}>
-      <div className={`bg-white w-full ${fullPage ? "" : "max-w-4xl"} overflow-auto anim-in`} style={{ backgroundColor: "var(--c-cream)" }} onClick={e => e.stopPropagation()}>
+    <div className={`fixed inset-0 z-40 flex items-stretch ${documentFrame(fullPage).outer}`} style={{ backgroundColor: documentFrame(fullPage).backdrop }} onClick={documentFrame(fullPage).closeOnBackdrop ? onClose : undefined}>
+      <div className={`bg-white w-full ${documentFrame(fullPage).width} overflow-auto anim-in`} style={{ backgroundColor: "var(--c-cream)" }} onClick={e => e.stopPropagation()}>
         <div className="p-4 sm:p-6 flex items-center justify-between gap-2 border-b"
           style={{
             borderColor: "var(--c-ink-10)",
@@ -2714,8 +2715,8 @@ function ApproveDrawer({ req, user, users, teams, approveRequest, rejectRequest,
   }, [hrms, file, canApprove, myBoxCount]);
 
   return (
-    <div className="fixed inset-0 z-40 flex items-stretch justify-end" style={{ backgroundColor: "rgba(15,26,46,.5)" }} onClick={onClose}>
-      <div className={`w-full ${fullPage ? "" : "max-w-4xl"} flex flex-col anim-in`} style={{ backgroundColor: "var(--c-cream)" }} onClick={e => e.stopPropagation()}>
+    <div className={`fixed inset-0 z-40 flex items-stretch ${documentFrame(fullPage).outer}`} style={{ backgroundColor: documentFrame(fullPage).backdrop }} onClick={documentFrame(fullPage).closeOnBackdrop ? onClose : undefined}>
+      <div className={`w-full ${documentFrame(fullPage).width} flex flex-col anim-in`} style={{ backgroundColor: "var(--c-cream)" }} onClick={e => e.stopPropagation()}>
 
         {/* ── Fixed header with Jump-to-Signature ── */}
         <div className="px-4 sm:px-6 py-3 sm:py-4 flex items-center gap-2 sm:gap-3 border-b shrink-0"
