@@ -69,10 +69,11 @@ export async function countWrongKey(slug, ip, now = Date.now()) {
   }
 }
 
-export async function pruneCalls(now = Date.now(), keepDays = KEEP_DAYS) {
+// `run` is the statement runner — the server's own by default; a test passes its connection's.
+export async function pruneCalls(now = Date.now(), keepDays = KEEP_DAYS, run = execute) {
   const before = now - keepDays * DAY;
-  const a = await execute("DELETE FROM connect_calls WHERE at < ?", [before]);
-  const b = await execute("DELETE FROM connect_wrong_keys WHERE hour_start < ?", [before]);
+  const a = await run("DELETE FROM connect_calls WHERE at < ?", [before]);
+  const b = await run("DELETE FROM connect_wrong_keys WHERE hour_start < ?", [before]);
   return { calls: a.affectedRows || 0, wrongKeys: b.affectedRows || 0 };
 }
 
