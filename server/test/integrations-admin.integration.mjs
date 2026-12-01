@@ -4,8 +4,9 @@
 //
 // Needs MySQL (server/.env or DB_* in the environment). Starts its OWN servers:
 // one as HQHB with a test account named as the Super Admin, one as another
-// organisation. Any hrms connection this database already has is put aside
-// first and put back at the end.
+// organisation. Any hrms connection this database already has — the row, and
+// whatever it has logged and been sent — is put aside first and put back at
+// the end, so the counts checked here are this run's own.
 //
 // Usage (from the repo root): node server/test/integrations-admin.integration.mjs
 import { config } from "dotenv";
@@ -73,6 +74,10 @@ try {
   savedSystem = rows[0] || null;
   await db.execute("DELETE FROM connected_systems WHERE org_id = ? AND slug = 'hrms'", [ORG]);
 } catch { /* the table does not exist until a server has started once */ }
+// What that connection logged and was sent, under another name for the run.
+const ASIDE = `aside-${tag}`;
+const LOGS = ["connect_calls", "connect_audit", "connect_wrong_keys", "hrms_documents"];
+for (const t of LOGS) await db.execute(`UPDATE ${t} SET system_slug = ? WHERE system_slug = 'hrms'`, [ASIDE]).catch(() => {});
 
 const made = [];
 let srv, other;
@@ -318,6 +323,7 @@ try {
   }
   await db.execute("DELETE FROM connect_wrong_keys WHERE org_id = ? AND system_slug = 'hrms' AND last_at >= ?", [ORG, TS]).catch(() => {});
   if (savedSystem) await db.query("INSERT INTO connected_systems SET ?", [savedSystem]).catch((e) => console.error("could not restore the hrms connection:", e.message));
+  for (const t of LOGS) await db.execute(`UPDATE ${t} SET system_slug = 'hrms' WHERE system_slug = ?`, [ASIDE]).catch((e) => console.error(`could not restore ${t}:`, e.message));
   await db.end();
   console.log(`\n${pass} passed, ${fail} failed`);
   process.exitCode = fail ? 1 : 0;
