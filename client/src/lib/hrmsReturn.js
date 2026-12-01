@@ -14,8 +14,12 @@
 // ============================================================
 import { api } from "../api.js";
 import { leavingPage } from "./useBackHandler.js";
+import { hrmsPanelMessage } from "./documentOnly.js";
 
 const KEY = "sf_hrms_return";
+// Set once this page has handed the signer back to HRMS, so a close that
+// follows the approve does not send a second note.
+let handedBack = false;
 
 // Called once at boot with the page's query string.
 export function rememberHrmsReturn(params) {
@@ -50,15 +54,37 @@ export async function returnToHrmsIfDue(requestId) {
     const { returnUrl } = await api.hrmsReturn(requestId);
     if (!returnUrl) return false;
     if (window.parent !== window) {
-      window.parent.postMessage({ source: "signflow", type: "hrms-sign-done", requestId }, new URL(returnUrl).origin);
+      window.parent.postMessage(hrmsPanelMessage("hrms-sign-done", requestId), new URL(returnUrl).origin);
+      handedBack = true;
       return true;
     }
     // Before navigating: the drawer that is about to close would otherwise
     // step history back and cancel this.
     leavingPage();
+    handedBack = true;
     window.location.assign(returnUrl);
     return true;
   } catch {
     return false; // not an HRMS document of this person's — stay here
+  }
+}
+
+// The signer closed the document without finishing it (SignFlow opened from
+// HRMS, document only): inside HRMS's panel, HRMS is told and closes it; full
+// page (a phone), the browser goes back to HRMS's page.
+export async function leaveHrmsDocument(requestId) {
+  if (handedBack || !requestId) return;
+  handedBack = true;
+  try {
+    const { returnUrl } = await api.hrmsReturn(requestId);
+    if (!returnUrl) return;
+    if (window.parent !== window) {
+      window.parent.postMessage(hrmsPanelMessage("hrms-sign-closed", requestId), new URL(returnUrl).origin);
+      return;
+    }
+    leavingPage();
+    window.location.assign(returnUrl);
+  } catch {
+    handedBack = false; // not an HRMS document of this person's: the screen says "close this window"
   }
 }
