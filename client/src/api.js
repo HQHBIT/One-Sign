@@ -44,18 +44,21 @@ export const api = {
       throw Object.assign(new Error("Session expired"), { status: 401 });
     }
     if (!res.ok) {
-      let msg = res.statusText, code = null, needsUnlock = false, attemptsLeft;
+      let msg = res.statusText, code = null, needsUnlock = false, attemptsLeft, detail = null;
       if (ct.includes("application/json")) {
         try {
           const b = await res.json();
           msg = b.error || msg; code = b.code || null;
+          // Some routes answer { error: "<word>", message: "<sentence>" }: the
+          // word is for code, the sentence is for the person.
+          detail = typeof b.message === "string" ? b.message : null;
           // A locked confidential document isn't an error to shout about — the
           // caller turns this into the unlock prompt.
           needsUnlock = b.needsUnlock === true;
           attemptsLeft = b.attemptsLeft;
         } catch {}
       }
-      throw Object.assign(new Error(msg), { status: res.status, code, needsUnlock, attemptsLeft });
+      throw Object.assign(new Error(msg), { status: res.status, code, needsUnlock, attemptsLeft, detail });
     }
     if (opts.raw) return res;
     if (ct.includes("application/json")) return res.json();
@@ -140,6 +143,25 @@ export const api = {
     return this.fetch(`/api/admin/sign-register?q=${encodeURIComponent(q)}&limit=${limit}&offset=${offset}`);
   },
   adminSignNumber(signNo) { return this.fetch(`/api/admin/sign-register/${encodeURIComponent(signNo)}`); },
+  // Admin → Integrations (HQHB, Super Admin only): the connected systems, their
+  // keys, guide, documents, activity, health and change history. Everyone else
+  // gets 404 from every one of these.
+  integrationsList() { return this.fetch("/api/admin/integrations"); },
+  integrationsCreate(body) { return this.fetch("/api/admin/integrations", { method: "POST", body: JSON.stringify(body) }); },
+  integrationGet(slug) { return this.fetch(`/api/admin/integrations/${slug}`); },
+  integrationUpdate(slug, body) { return this.fetch(`/api/admin/integrations/${slug}`, { method: "PATCH", body: JSON.stringify(body) }); },
+  integrationShowKey(slug, password) { return this.fetch(`/api/admin/integrations/${slug}/key/show`, { method: "POST", body: JSON.stringify({ password }) }); },
+  integrationNewKey(slug, password) { return this.fetch(`/api/admin/integrations/${slug}/key/new`, { method: "POST", body: JSON.stringify({ password }) }); },
+  integrationStopOldKey(slug) { return this.fetch(`/api/admin/integrations/${slug}/key/stop-old`, { method: "POST" }); },
+  integrationDocuments(slug, p = {}) { return this.fetch(`/api/admin/integrations/${slug}/documents?${new URLSearchParams(p)}`); },
+  integrationCalls(slug, p = {}) { return this.fetch(`/api/admin/integrations/${slug}/calls?${new URLSearchParams(p)}`); },
+  async integrationCallsCsv(slug, p = {}) {
+    const res = await this.fetch(`/api/admin/integrations/${slug}/calls?${new URLSearchParams({ ...p, format: "csv" })}`, { raw: true });
+    return res.blob();
+  },
+  integrationHealth(slug) { return this.fetch(`/api/admin/integrations/${slug}/health`); },
+  integrationChanges(slug, p = {}) { return this.fetch(`/api/admin/integrations/${slug}/changes?${new URLSearchParams(p)}`); },
+  integrationGuide(slug) { return this.fetch(`/api/admin/integrations/${slug}/guide`); },
   // What the executive was sent to read (Document flow review / CC), and the file.
   assistForInfo(executiveId) { return this.fetch(`/api/assist/${executiveId}/for-info`).then(r => r.documents); },
   async assistForInfoFileUrl(executiveId, documentId) {
