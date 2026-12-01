@@ -69,7 +69,8 @@ import { setDeploymentOrg, isHqhbBox } from "./lib/deployment.js";
 import { FileDrop, asInputEvent, guardWindowFileDrops } from "./components/FileDrop.jsx";
 import { WhatsNewOnSignIn, WhatsNewLibrary } from "./components/WhatsNew.jsx";
 import { useHrmsDocuments, hrmsTiles, HrmsDocumentsList } from "./components/HrmsDocuments.jsx";
-import { rememberHrmsReturn, returnToHrmsIfDue, isHrmsContext, isHrmsReturnDue } from "./lib/hrmsReturn.js";
+import { rememberHrmsReturn, returnToHrmsIfDue, isHrmsContext, isHrmsReturnDue, leaveHrmsDocument } from "./lib/hrmsReturn.js";
+import { HrmsDocumentOnly } from "./components/HrmsDocumentOnly.jsx";
 import { HrmsSigningBanner } from "./components/HrmsSigningBanner.jsx";
 
 // A file dropped outside an upload area must not replace the app with the PDF.
@@ -135,6 +136,10 @@ export default function App() {
   const [notifs, setNotifs] = useState({ unread: 0, notifications: [] });
   const [tick, setTick] = useState(0);
   const [deepLinkReq, setDeepLinkReq] = useState(null); // request opened via an email deep link (?request=<id>)
+  // Opened from HRMS with a one-time pass: that one document, nothing else (lib/documentOnly.js).
+  const docOnly = !!user && api.isSessionOnly();
+  const [docClosed, setDocClosed] = useState(false);
+  const leaveDoc = () => { const id = deepLinkReq?.id; setDeepLinkReq(null); setDocClosed(true); leaveHrmsDocument(id); };
   // Approve-from-email: the green button carries ?approveToken=… — captured once
   // at module load (state initializers can run twice under StrictMode, and the
   // URL-strip makes a second run return null) and rendered as a standalone
@@ -522,6 +527,8 @@ export default function App() {
               : <OrgUnavailable />
       ) : user.needsWorkEmail ? (
         <WorkEmailCapture user={user} notify={notify} onDone={setUser} />
+      ) : docOnly ? (
+        <HrmsDocumentOnly user={user} req={deepLinkReq} closed={docClosed} onLeave={leaveDoc} />
       ) : (
         <Shell
           user={user} orgId={orgId}
@@ -542,17 +549,18 @@ export default function App() {
           tick={tick}
         />
       )}
-      {user && deepLinkReq && (
+      {user && deepLinkReq && !(docOnly && !user.hasSignature) && (
         deepLinkReq.status === "changes_requested" && deepLinkReq.requestorId === user.id
           ? <ReviseRequest req={deepLinkReq} users={users} markers={buildWorkflowMarkers(deepLinkReq, teams)}
               onClose={() => setDeepLinkReq(null)} onDone={() => refresh(user)} notify={notify} />
           : canActOnRequest(deepLinkReq, user)
-          ? <ApproveDrawer req={deepLinkReq} user={user} users={users} teams={teams}
+          ? <ApproveDrawer req={deepLinkReq} user={user} users={users} teams={teams} fullPage={docOnly}
               approveRequest={approveRequest} rejectRequest={rejectRequest} recommendChanges={recommendChanges} undoApproval={undoApproval}
-              onClose={() => setDeepLinkReq(null)} notify={notify} />
-          : <PreviewDrawer user={user} req={deepLinkReq} users={users} teams={teams} onClose={() => setDeepLinkReq(null)} />
+              onClose={docOnly ? leaveDoc : () => setDeepLinkReq(null)} notify={notify} />
+          : <PreviewDrawer user={user} req={deepLinkReq} users={users} teams={teams} fullPage={docOnly}
+              onClose={docOnly ? leaveDoc : () => setDeepLinkReq(null)} />
       )}
-      {user && updateReady && (
+      {user && updateReady && !docOnly && (
         <div className="fixed bottom-4 left-1/2 -translate-x-1/2 z-40 flex items-center gap-3 rounded-full pl-4 pr-2 py-2 shadow-lg text-sm"
           style={{ backgroundColor: "var(--c-ink)", color: "var(--c-cream)" }}>
           <span>A new version of SignFlow is ready.</span>
@@ -1818,7 +1826,7 @@ function RemovedDocument({ req }) {
   );
 }
 
-function PreviewDrawer({ req, onClose, users, teams, user }) {
+function PreviewDrawer({ req, onClose, users, teams, user, fullPage = false }) {
   const [file, setFile] = useState(null);
   // One scroller only: the drawer. The website scrollbar disappears while the
   // drawer is open (the page scroller is <html>, so both elements are locked).
@@ -1860,7 +1868,7 @@ function PreviewDrawer({ req, onClose, users, teams, user }) {
 
   return (
     <div className="fixed inset-0 z-40 flex items-stretch justify-end" style={{ backgroundColor: "rgba(15,26,46,.5)" }} onClick={onClose}>
-      <div className="bg-white w-full max-w-4xl overflow-auto anim-in" style={{ backgroundColor: "var(--c-cream)" }} onClick={e => e.stopPropagation()}>
+      <div className={`bg-white w-full ${fullPage ? "" : "max-w-4xl"} overflow-auto anim-in`} style={{ backgroundColor: "var(--c-cream)" }} onClick={e => e.stopPropagation()}>
         <div className="p-4 sm:p-6 flex items-center justify-between gap-2 border-b"
           style={{
             borderColor: "var(--c-ink-10)",
@@ -2533,7 +2541,7 @@ function VoiceNote({ requestId }) {
 // on an executive's behalf. Same drawer, same buttons; `user` is then the
 // executive (whose turn it is), the signature previewed is the one the link
 // stamps, and nothing is offered without the right to approve on their behalf.
-function ApproveDrawer({ req, user, users, teams, approveRequest, rejectRequest, recommendChanges, undoApproval, onClose, notify, actingFor = null }) {
+function ApproveDrawer({ req, user, users, teams, approveRequest, rejectRequest, recommendChanges, undoApproval, onClose, notify, actingFor = null, fullPage = false }) {
   const [file, setFile] = useState(null);
   // Same single-scroller rule as PreviewDrawer.
   useScrollLock();
@@ -2707,7 +2715,7 @@ function ApproveDrawer({ req, user, users, teams, approveRequest, rejectRequest,
 
   return (
     <div className="fixed inset-0 z-40 flex items-stretch justify-end" style={{ backgroundColor: "rgba(15,26,46,.5)" }} onClick={onClose}>
-      <div className="w-full max-w-4xl flex flex-col anim-in" style={{ backgroundColor: "var(--c-cream)" }} onClick={e => e.stopPropagation()}>
+      <div className={`w-full ${fullPage ? "" : "max-w-4xl"} flex flex-col anim-in`} style={{ backgroundColor: "var(--c-cream)" }} onClick={e => e.stopPropagation()}>
 
         {/* ── Fixed header with Jump-to-Signature ── */}
         <div className="px-4 sm:px-6 py-3 sm:py-4 flex items-center gap-2 sm:gap-3 border-b shrink-0"
