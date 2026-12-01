@@ -3,9 +3,12 @@
 // result back.
 //
 // Needs MySQL (server/.env or DB_* in the environment). Unlike most suites here
-// it starts its OWN servers — one with the connection off, one with it on —
-// because the switch is an environment setting read by the server process. The
-// secret is made up afresh on every run; nothing is written to any .env.
+// it starts its OWN servers — one with the connection off, one with it on.
+// The connection is a row in `connected_systems` (Admin → Integrations); a
+// server started with HRMS_CONNECT_SECRET and no row yet brings the settings in
+// as that row, which is how the "on" server here gets this run's own key. So
+// any row this database already has is put aside first and put back at the end.
+// The secret is made up afresh on every run; nothing is written to any .env.
 //
 // Usage (from the repo root): node server/test/hrms-connect.integration.mjs
 import { config } from "dotenv";
@@ -98,6 +101,16 @@ const INACTIVE_ITS = String(Number(SIGNER_ITS) + 1).slice(0, 8), FOREIGN_ITS = S
 const OTHER_ORG = ORG === "hqhb" ? "waqf" : "hqhb";
 const created = [];
 let offSrv, onSrv;
+
+// Put this database's own hrms connection aside (see the note at the top).
+let savedSystem = null;
+if (conn) {
+  try {
+    const [rows] = await conn.query("SELECT * FROM connected_systems WHERE org_id = ? AND slug = 'hrms'", [ORG]);
+    savedSystem = rows[0] || null;
+    await conn.execute("DELETE FROM connected_systems WHERE org_id = ? AND slug = 'hrms'", [ORG]);
+  } catch { /* the table does not exist until a server has started once */ }
+}
 
 try {
   // The off server first: it also runs the schema, so the tables exist below.
@@ -326,6 +339,13 @@ try {
     await db.execute("DELETE FROM user_signatures WHERE user_id IN (?, ?)", [SIGNER_ID, OTHER_ID]).catch(() => {});
     await db.execute("DELETE FROM notifications WHERE user_id IN (?, ?)", [SIGNER_ID, OTHER_ID]).catch(() => {});
     await db.execute("DELETE FROM users WHERE id IN (?, ?, ?, ?)", [SIGNER_ID, OTHER_ID, INACTIVE_ID, FOREIGN_ID]).catch(() => {});
+    // The run's own connection and what it logged go; the one put aside comes back.
+    await db.execute("DELETE FROM connected_systems WHERE org_id = ? AND slug = 'hrms'", [ORG]).catch(() => {});
+    for (const t of ["connect_calls", "connect_audit"]) {
+      await db.execute(`DELETE FROM ${t} WHERE org_id = ? AND system_slug = 'hrms' AND at >= ?`, [ORG, TS]).catch(() => {});
+    }
+    await db.execute("DELETE FROM connect_wrong_keys WHERE org_id = ? AND system_slug = 'hrms' AND last_at >= ?", [ORG, TS]).catch(() => {});
+    if (savedSystem) await db.query("INSERT INTO connected_systems SET ?", [savedSystem]).catch((e) => console.error("could not restore the hrms connection:", e.message));
     await db.end();
   }
   console.log(`\n${pass} passed, ${fail} failed`);

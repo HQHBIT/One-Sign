@@ -5,7 +5,7 @@ import {
   FilePlus, AlertCircle, Plus, X, Check, ArrowRight, ArrowLeft, Building2,
   RefreshCw, Send, Inbox, Archive, ChevronRight, ChevronDown, ChevronUp, Undo2, Trash2,
   FileSpreadsheet, Stamp, History, Zap, GitBranch, Eye as EyeIcon, EyeOff, Printer,
-  KeyRound, Wallet, Pencil, RotateCcw, GitMerge, ScanFace, Mic, Square, Calendar, Lock, Moon, Paperclip, MessageSquare, Hourglass, Flag, Fingerprint
+  KeyRound, Wallet, Pencil, RotateCcw, GitMerge, ScanFace, Mic, Square, Calendar, Lock, Moon, Paperclip, MessageSquare, Hourglass, Flag, Fingerprint, Plug
 } from "lucide-react";
 import { api } from "./api.js";
 import {
@@ -42,6 +42,7 @@ import { RoleChangeModal } from "./components/RoleChangeModal.jsx";
 import { EmailApproveScreen } from "./components/EmailApproveScreen.jsx";
 import { ExecutiveAssistantView } from "./views/ExecutiveAssistantView.jsx";
 import { AdminSignRegister } from "./views/AdminSignRegister.jsx";
+import { IntegrationsList } from "./views/integrations/IntegrationsList.jsx";
 import { checkForUpdate, updateAvailable } from "./lib/autoUpdate.js";
 import { SIGNATURE_HEIGHTS_MM, DATE_HEIGHT_MM, DATE_ASPECT, DEFAULT_SIGNATURE_ASPECT, getPreset } from "./lib/boxSize.js";
 import { LoginScreen } from "./components/LoginScreen.jsx";
@@ -3055,6 +3056,13 @@ function AdminView(props) {
   const [docsTeamId, setDocsTeamId] = useState(null); // when set, opens AdminDocuments pre-filtered to this team
   const [dupCount, setDupCount] = useState(null); // count of likely-duplicate accounts, for the tile badge
   useEffect(() => { api.listDuplicateUsers().then(p => setDupCount(p.length)).catch(() => {}); }, []);
+  // Integrations (HQHB) is the Super Admin's alone: the server answers 404 to
+  // every other Admin, and only an answer puts the tile on this page.
+  const [integrations, setIntegrations] = useState(null); // number of systems, once known
+  useEffect(() => {
+    if (!isHqhbBox()) return;
+    api.integrationsList().then(r => setIntegrations(r.systems.length)).catch(() => {});
+  }, []);
   useBackHandler(tab !== "home", () => { setDocsTeamId(null); setTab("home"); });
   if (tab === "onboard") return <OnboardTeam {...props} back={() => setTab("home")} />;
   if (tab === "users") return <AdminUsers {...props} back={() => setTab("home")} />;
@@ -3068,6 +3076,7 @@ function AdminView(props) {
   if (tab === "reports") return <AdminReports {...props} back={() => setTab("home")} />;
   if (tab === "emails") return <AdminEmails {...props} back={() => setTab("home")} />;
   if (tab === "sign-register") return <AdminSignRegister notify={props.notify} back={() => setTab("home")} />;
+  if (tab === "integrations") return <IntegrationsList notify={props.notify} back={() => setTab("home")} />;
   if (tab === "issues") return <AdminIssues back={() => setTab("home")} />;
   if (tab === "registrations") return <AdminRegistrations {...props} back={() => setTab("home")} />;
   if (tab === "password-resets") return <AdminPasswordResets {...props} back={() => setTab("home")} />;
@@ -3085,6 +3094,7 @@ function AdminView(props) {
     { key: "emails", icon: Mail, title: "Email log", desc: "Inspect every notification sent by SignFlow.", badge: emails.length },
     // HQHB: every signature's Sign Number — who signed, when, from where.
     ...(isHqhbBox() ? [{ key: "sign-register", icon: Fingerprint, title: "Signature register", desc: "Trace any signature by its Sign Number — signer, time, address and file fingerprint.", color: "var(--c-gold)" }] : []),
+    ...(integrations !== null ? [{ key: "integrations", icon: Plug, title: "Integrations", desc: "Connected systems (HRMS): keys, hand-over guide, documents, activity log and health.", badge: integrations || undefined, color: "var(--c-gold)" }] : []),
     { key: "issues", icon: Flag, title: "Reported issues", desc: "Everything submitted on the issues & enhancements form." },
     { key: "registrations", icon: UserPlus, title: "Registrations", desc: "Approve or reject new self-sign-up requests." },
     { key: "password-resets", icon: KeyRound, title: "Password resets", desc: "Approve users' password-reset requests." },

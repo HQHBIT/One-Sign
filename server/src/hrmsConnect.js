@@ -2,38 +2,22 @@
 //   HRMS CONNECTION — the rules, with no HTTP in them.
 //   ------------------------------------------------------------
 //   HRMS sends a committee's approval file here for one named person to sign
-//   (routes/hrms-connect.js). Everything is switched by this box's .env:
+//   (routes/hrms-connect.js).
 //
-//     HRMS_CONNECT_SECRET  — the shared secret HRMS sends as
-//                            "Authorization: Bearer <secret>". Empty = the
-//                            whole feature is off and every route answers 404.
-//     HRMS_RETURN_ORIGINS  — comma list of origins a returnUrl / hrmsUrl may
-//                            point at. Any other origin is refused.
-//     SIGNFLOW_PUBLIC_URL  — this site's public base, for the signUrl handed
-//                            back (falls back to ONEACCESS_REDIRECT_URL).
+//   Who may call, with which key, and which addresses a person may be sent
+//   back to, are no longer settings in this box's .env: they are the system's
+//   row in `connected_systems`, managed from Admin → Integrations
+//   (connectedSystems.js). HRMS_CONNECT_SECRET and HRMS_RETURN_ORIGINS are read
+//   once only, to move an existing connection into that row.
 //
-//   All three are read on every call, never cached, so a box can switch the
-//   connection on or off with an .env change and a restart — and so the
-//   secret is only ever compared, never logged or echoed.
+//     SIGNFLOW_PUBLIC_URL  — still a setting: this site's own public base, for
+//                            the signUrl handed back (falls back to
+//                            ONEACCESS_REDIRECT_URL).
 // ============================================================
-import crypto from "crypto";
 import { query, queryOne, execute } from "./db.js";
 import { deploymentOrg } from "./org.js";
 import { signNumbersFor } from "./signRegister.js";
-
-const secret = () => String(process.env.HRMS_CONNECT_SECRET || "").trim();
-export const connectEnabled = () => secret().length > 0;
-
-// Constant-time: both sides are hashed first so a length difference cannot
-// short-circuit the comparison either.
-export function bearerMatches(header) {
-  const want = secret();
-  const raw = String(header || "");
-  if (!want || !raw.startsWith("Bearer ")) return false;
-  const a = crypto.createHash("sha256").update(raw.slice(7).trim()).digest();
-  const b = crypto.createHash("sha256").update(want).digest();
-  return crypto.timingSafeEqual(a, b);
-}
+import { parseOrigins, frameOrigins } from "./connectedSystems.js";
 
 function originOf(value) {
   try {
@@ -42,26 +26,27 @@ function originOf(value) {
   } catch { return null; }
 }
 
-const hrmsOrigins = () => String(process.env.HRMS_RETURN_ORIGINS || "")
-  .split(",").map(s => originOf(s.trim())).filter(Boolean);
-
-// True when the URL's origin is one HRMS_RETURN_ORIGINS names exactly.
-export function allowedReturnUrl(value) {
+// True when the URL's origin is one of the system's return addresses, exactly.
+export function allowedReturnUrl(value, system) {
   const origin = originOf(value);
-  if (!origin) return false;
-  return hrmsOrigins().includes(origin);
+  if (!origin || !system) return false;
+  return parseOrigins(system.return_origins).origins.includes(origin);
 }
 
-// The sites allowed to show SignFlow inside their own pages: HRMS's own
-// addresses, and only while the connection is on. Empty = framing refused.
+// The sites allowed to show SignFlow inside their own pages: the return
+// addresses of every connected system that is switched on. Empty = refused.
 export function frameAncestors() {
-  return connectEnabled() ? hrmsOrigins() : [];
+  return frameOrigins();
+}
+
+// This site's own public address, without a trailing slash.
+export function publicBase() {
+  return String(process.env.SIGNFLOW_PUBLIC_URL || "").trim().replace(/\/+$/, "")
+    || originOf(process.env.ONEACCESS_REDIRECT_URL) || "https://signflow.umooriqtesadiyah.org";
 }
 
 export function signUrlFor(requestId) {
-  const base = String(process.env.SIGNFLOW_PUBLIC_URL || "").trim().replace(/\/+$/, "")
-    || originOf(process.env.ONEACCESS_REDIRECT_URL) || "https://signflow.umooriqtesadiyah.org";
-  return `${base}/?request=${encodeURIComponent(requestId)}&from=hrms`;
+  return `${publicBase()}/?request=${encodeURIComponent(requestId)}&from=hrms`;
 }
 
 // ---------- the account HRMS documents are raised by ----------
@@ -134,8 +119,9 @@ export function hrmsStatus(requestStatus) {
   return "pending";
 }
 
-// The hrms_documents row joined to its request and the signer's own slot.
-export async function loadDocument(requestId) {
+// The hrms_documents row joined to its request and the signer's own slot —
+// only if `slug` is the system that sent it: one system never reads another's.
+export async function loadDocument(requestId, slug) {
   return await queryOne(
     `SELECT hd.*, r.status AS request_status, r.reject_reason, r.signed_file_path, r.file_type,
             sg.id AS signer_row_id, sg.signed_at AS signer_signed_at, sg.signature_path AS signer_signature_path,
@@ -145,9 +131,9 @@ export async function loadDocument(requestId) {
        JOIN users u ON u.id = hd.signer_user_id
        LEFT JOIN request_steps st ON st.request_id = r.id
        LEFT JOIN request_step_signers sg ON sg.step_id = st.id AND sg.user_id = hd.signer_user_id
-      WHERE hd.request_id = ?
+      WHERE hd.request_id = ? AND hd.system_slug = ?
       LIMIT 1`,
-    [String(requestId)]
+    [String(requestId), String(slug)]
   );
 }
 
