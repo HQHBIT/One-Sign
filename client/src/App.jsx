@@ -432,6 +432,8 @@ export default function App() {
       setNotifs(prev => ({ unread: Math.max(0, prev.unread - 1), notifications: prev.notifications.map(x => x.id === n.id ? { ...x, read: true } : x) }));
     }
     if (!n.requestId) return;
+    // A withdrawn document is no longer the approver's to open: say what happened.
+    if (n.type === "withdrawn") { notify("The requestor withdrew this document — nothing is needed from you.", "info"); return; }
     let r = requests.find(x => x.id === n.requestId);
     if (!r) {
       try { const list = await api.listRequests(); setRequests(list || []); r = (list || []).find(x => x.id === n.requestId); } catch { /* ignore */ }
