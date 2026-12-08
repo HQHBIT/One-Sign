@@ -27,7 +27,8 @@ export function PrintBtn({ req }) {
     try {
       const isPdf = req.fileType === "pdf";
       const kind = (req.hasSignedFile && isPdf) ? "signed" : "file";
-      const url = await api.getRequestFileBlob(req.id, kind);
+      // Printed signed copies include the supporting documents, like the download.
+      const url = await api.getRequestFileBlob(req.id, kind, { whole: kind === "signed" });
       if (isPdf) {
         // PDF: write an HTML shell with an <embed>; the browser's PDF plugin
         // renders inside it. Calling pw.print() (the OUTER window) triggers

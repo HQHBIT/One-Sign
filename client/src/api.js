@@ -579,8 +579,11 @@ export const api = {
   */
 
   // -------- authenticated file blobs --------
-  async getRequestFileBlob(id, kind = "file", { download = false } = {}) {
-    const res = await this.fetch(`/api/requests/${id}/${kind}${download ? "?download=1" : ""}`, { raw: true });
+  // download: a copy taken away; whole: printing it. For a signed PDF both give
+  // the signed document WITH its supporting documents, as one PDF.
+  async getRequestFileBlob(id, kind = "file", { download = false, whole = false } = {}) {
+    const q = download ? "?download=1" : whole ? "?package=1" : "";
+    const res = await this.fetch(`/api/requests/${id}/${kind}${q}`, { raw: true });
     const blob = await res.blob();
     return URL.createObjectURL(blob);
   },
