@@ -75,6 +75,10 @@ const baseUrl = (c) => String((c && c.appUrl) || BRAND.appUrl).replace(/\/+$/, "
 
 // Deep link to a specific request in the app. Falls back to the app root when no
 // requestId is in the context, so the button is always a valid link.
+// "5 Dec 2026, 5:43 pm" in India time — when a withdrawal happened.
+const withdrawnOn = (c) => new Date(Number(c.withdrawnAt) || Date.now()).toLocaleString("en-IN", {
+  timeZone: "Asia/Kolkata", day: "numeric", month: "short", year: "numeric", hour: "numeric", minute: "2-digit", hour12: true,
+});
 const requestUrl = (c) => (c && c.requestId ? `${baseUrl(c)}/?request=${encodeURIComponent(c.requestId)}` : baseUrl(c));
 // Retention notice: the removal date in IST, and the outcome in words.
 const removeDate = (c) => (c?.removeOn ? new Date(Number(c.removeOn)).toLocaleDateString("en-IN", { timeZone: "Asia/Kolkata", day: "2-digit", month: "short", year: "numeric" }) : "soon");
@@ -366,6 +370,34 @@ const templates = {
       `Your assistant ${c.assistantName} has ${c.action} the document "${c.fileName}" on your behalf.`, ``,
       `Review it: ${requestUrl(c)}`, ``, `— ${BRAND.fromName}`,
     ].join("\n"),
+  }),
+
+  // The requestor withdrew a document that was waiting with this approver.
+  withdrawn: (c) => ({
+    subject: `Withdrawn: ${c.fileName}`,
+    html: layout({ appUrl: c.appUrl,
+      preheader: `${c.requestorName} withdrew "${c.fileName}" — nothing is needed from you`,
+      pillHtml: pill("Withdrawn", "neutral"),
+      heading: "A document was withdrawn",
+      contentHtml:
+        greet(c.approverName) +
+        p(`<strong>${esc(c.requestorName)}</strong> has withdrawn a document they had sent for your approval. Nothing is needed from you.`) +
+        details([
+          { label: "Document", value: c.fileName },
+          { label: "Team", value: c.teamName },
+          { label: "Withdrawn by", value: c.requestorName },
+          { label: "Withdrawn on", value: withdrawnOn(c) },
+        ]) +
+        caption("The earlier request email for this document no longer opens it. If it is sent again, you will get a new request."),
+    }),
+    text: [
+      `${BRAND.greeting} ${c.approverName}`, ``,
+      `${c.requestorName} has withdrawn "${c.fileName}", which they had sent for your approval. Nothing is needed from you.`,
+      c.teamName ? `Team: ${c.teamName}` : null,
+      `Withdrawn on: ${withdrawnOn(c)}`, ``,
+      `The earlier request email for this document no longer opens it. If it is sent again, you will get a new request.`, ``,
+      `— ${BRAND.fromName}`,
+    ].filter((x) => x !== null).join("\n"),
   }),
 
   rejected: (c) => ({
@@ -800,6 +832,27 @@ const templates = {
     ].join("\n"),
   }),
 
+  confidential_withdrawn: (c) => ({
+    subject: `A confidential document sent to you was withdrawn`,
+    html: layout({ appUrl: c.appUrl,
+      preheader: "A confidential document was withdrawn — nothing is needed from you",
+      pillHtml: pill("Withdrawn", "neutral"),
+      heading: "A confidential document was withdrawn",
+      contentHtml:
+        greet(c.approverName) +
+        p(`<strong>${esc(c.requestorName || "A colleague")}</strong> has withdrawn a confidential document they had sent for your approval. Nothing is needed from you.`) +
+        p("Its name is not included in this email.") +
+        details([{ label: "Withdrawn on", value: withdrawnOn(c) }]),
+    }),
+    text: [
+      `${BRAND.greeting} ${c.approverName}`, ``,
+      `${c.requestorName || "A colleague"} has withdrawn a confidential document they had sent for your approval. Nothing is needed from you.`,
+      `Its name is deliberately not included in this email.`,
+      `Withdrawn on: ${withdrawnOn(c)}`, ``,
+      `— ${BRAND.fromName}`,
+    ].join("\n"),
+  }),
+
   confidential_rejected: (c) => ({
     subject: `Your confidential document was rejected`,
     html: layout({ appUrl: c.appUrl,
@@ -873,6 +926,7 @@ export function confidentialTemplate(template) {
     approved: "confidential_approved",
     workflow_complete: "confidential_workflow_complete",
     rejected: "confidential_rejected",
+    withdrawn: "confidential_withdrawn",
     changes_requested: "confidential_changes_requested",
     resubmitted: "confidential_resubmitted",
     retention_notice: "confidential_retention_notice",

@@ -71,11 +71,12 @@ function documentForm(over = {}) {
 const db = await mysql.createConnection({ host: process.env.DB_HOST || "localhost", port: +(process.env.DB_PORT || 3306),
   user: process.env.DB_USER || "root", password: process.env.DB_PASSWORD || "", database: process.env.DB_NAME || "signflow" });
 
-let savedSystem = null;
+// Every system already here is put aside — the list and framing checks expect only this run's.
+let savedSystems = [];
 try {
-  const [rows] = await db.query("SELECT * FROM connected_systems WHERE org_id = ? AND slug = 'hrms'", [ORG]);
-  savedSystem = rows[0] || null;
-  await db.execute("DELETE FROM connected_systems WHERE org_id = ? AND slug = 'hrms'", [ORG]);
+  const [rows] = await db.query("SELECT * FROM connected_systems WHERE org_id = ?", [ORG]);
+  savedSystems = rows;
+  await db.execute("DELETE FROM connected_systems WHERE org_id = ?", [ORG]);
 } catch { /* the table does not exist until a server has started once */ }
 // What that connection logged and was sent, under another name for the run.
 const ASIDE = `aside-${tag}`;
@@ -443,7 +444,7 @@ try {
     await db.execute(`DELETE FROM ${t} WHERE org_id = ? AND system_slug = 'hrms' AND at >= ?`, [ORG, TS]).catch(() => {});
   }
   await db.execute("DELETE FROM connect_wrong_keys WHERE org_id = ? AND system_slug = 'hrms' AND last_at >= ?", [ORG, TS]).catch(() => {});
-  if (savedSystem) await db.query("INSERT INTO connected_systems SET ?", [savedSystem]).catch((e) => console.error("could not restore the hrms connection:", e.message));
+  for (const s of savedSystems) await db.query("INSERT INTO connected_systems SET ?", [s]).catch((e) => console.error(`could not restore the ${s.slug} connection:`, e.message));
   for (const t of LOGS) await db.execute(`UPDATE ${t} SET system_slug = 'hrms' WHERE system_slug = ?`, [ASIDE]).catch((e) => console.error(`could not restore ${t}:`, e.message));
   await db.end();
   console.log(`\n${pass} passed, ${fail} failed`);

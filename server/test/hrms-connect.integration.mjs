@@ -102,13 +102,14 @@ const OTHER_ORG = ORG === "hqhb" ? "waqf" : "hqhb";
 const created = [];
 let offSrv, onSrv;
 
-// Put this database's own hrms connection aside (see the note at the top).
-let savedSystem = null;
+// Put this database's own connected systems aside (see the note at the top) —
+// all of them: another system's addresses would change who may frame SignFlow.
+let savedSystems = [];
 if (conn) {
   try {
-    const [rows] = await conn.query("SELECT * FROM connected_systems WHERE org_id = ? AND slug = 'hrms'", [ORG]);
-    savedSystem = rows[0] || null;
-    await conn.execute("DELETE FROM connected_systems WHERE org_id = ? AND slug = 'hrms'", [ORG]);
+    const [rows] = await conn.query("SELECT * FROM connected_systems WHERE org_id = ?", [ORG]);
+    savedSystems = rows;
+    await conn.execute("DELETE FROM connected_systems WHERE org_id = ?", [ORG]);
   } catch { /* the table does not exist until a server has started once */ }
 }
 
@@ -345,7 +346,7 @@ try {
       await db.execute(`DELETE FROM ${t} WHERE org_id = ? AND system_slug = 'hrms' AND at >= ?`, [ORG, TS]).catch(() => {});
     }
     await db.execute("DELETE FROM connect_wrong_keys WHERE org_id = ? AND system_slug = 'hrms' AND last_at >= ?", [ORG, TS]).catch(() => {});
-    if (savedSystem) await db.query("INSERT INTO connected_systems SET ?", [savedSystem]).catch((e) => console.error("could not restore the hrms connection:", e.message));
+    for (const s of savedSystems) await db.query("INSERT INTO connected_systems SET ?", [s]).catch((e) => console.error(`could not restore the ${s.slug} connection:`, e.message));
     await db.end();
   }
   console.log(`\n${pass} passed, ${fail} failed`);

@@ -1,5 +1,5 @@
 import { useState, useRef, useEffect } from "react";
-import { PenTool, LogOut, KeyRound, HelpCircle, Home, ChevronDown, Download, ScanFace, UserCog, Bell, Mail, CheckCircle, XCircle, Clock, FileText, Moon, Flag, Sparkles } from "lucide-react";
+import { PenTool, LogOut, KeyRound, HelpCircle, Home, ChevronDown, Download, ScanFace, UserCog, Bell, Mail, CheckCircle, XCircle, Clock, FileText, Moon, Flag, Sparkles, Undo2 } from "lucide-react";
 import { ReportIssueButton, ReportIssueDialog } from "./ReportIssue.jsx";
 
 // Relative "2h ago"-style stamp for the notification list.
@@ -10,7 +10,7 @@ function ago(ts) {
   const h = Math.round(m / 60); if (h < 24) return `${h}h ago`;
   const d = Math.round(h / 24); return `${d}d ago`;
 }
-const NOTIF_ICONS = { new_request: FileText, approved: CheckCircle, rejected: XCircle, reminder: Clock };
+const NOTIF_ICONS = { new_request: FileText, approved: CheckCircle, rejected: XCircle, reminder: Clock, withdrawn: Undo2 };
 
 export function TopBar({ user, logout, notifs, onOpenNotification, onMarkAllNotifsRead, onToggleEmailNotifs, onSetDisplayMode, onEditSignature, onChangePassword, onBiometric, onDelegation, onHome, onHelp, onWhatsNew, onInstall }) {
   const roleLabel = { admin: "Administrator", requestor: "Requestor", approver: "Approver", executive: "Executive", executive_assistant: "Executive Assistant" }[user.role];
@@ -130,7 +130,7 @@ export function TopBar({ user, logout, notifs, onOpenNotification, onMarkAllNoti
                           onMouseEnter={hoverOn} onMouseLeave={e => { e.currentTarget.style.backgroundColor = n.read ? "transparent" : "rgba(184,137,74,.07)"; }}
                           onClick={() => { setBellOpen(false); onOpenNotification?.(n); }}>
                           <Icon size={15} className="shrink-0 mt-0.5"
-                            style={{ color: n.type === "approved" ? "#2D5F2F" : n.type === "rejected" ? "#9B2C2C" : "#B8894A" }} />
+                            style={{ color: n.type === "approved" ? "#2D5F2F" : n.type === "rejected" ? "#9B2C2C" : n.type === "withdrawn" ? "rgba(15,26,46,.45)" : "#B8894A" }} />
                           <span className="min-w-0 flex-1">
                             <span className="block text-xs font-medium truncate">{n.title}</span>
                             {n.body && <span className="block text-[11px] opacity-60 truncate">{n.body}</span>}

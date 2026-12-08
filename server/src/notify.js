@@ -50,6 +50,8 @@ function inAppText(template, ctx = {}) {
     }
     case "workflow_complete":
       return { title: `Fully signed: ${f}`, body: `Signed by everyone on its route${ctx.attached ? " — the signed copy is in your email" : ""}.` };
+    case "withdrawn":
+      return { title: `Withdrawn: ${f}`, body: `${ctx.requestorName || "The requestor"} withdrew it — nothing is needed from you.` };
     case "resubmitted":
       return { title: `Resubmitted: ${f}`, body: `${ctx.requestorName || "The requestor"} made the changes you asked for — it's back with you.` };
     default:

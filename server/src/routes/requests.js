@@ -1718,6 +1718,8 @@ router.post("/:id/cancel", authRequired, requireRole("requestor", "executive_ass
 // The withdrawal itself, with no HTTP in it: the requestor's cancel above is one
 // caller, HRMS withdrawing a document it sent (routes/hrms-connect.js) another.
 export async function withdrawRequest(row) {
+  // Who it was waiting with — read BEFORE the steps are closed below.
+  const waitingWith = await waitingApprovers(row).catch((e) => { console.error("[withdraw] could not list approvers", e.message); return []; });
   await execute("UPDATE requests SET status = 'withdrawn', withdrawn_at = ? WHERE id = ?", [Date.now(), row.id]);
   // Close any open steps/signers so nothing lingers as actionable.
   await execute("UPDATE request_steps SET status = 'rejected' WHERE request_id = ? AND status IN ('pending','active')", [row.id]);
@@ -1743,6 +1745,48 @@ export async function withdrawRequest(row) {
     parties.forEach(pingUser);
     pingAdmins();
   } catch { /* live updates must never block the action */ }
+
+  // Tell them. Without this their "New signature request" email stays in their
+  // inbox looking live, and its link now leads nowhere (WAQF, 2026-12-05: a
+  // document withdrawn and sent again looked "missing" to its approver).
+  if (waitingWith.length) {
+    const [requestor, team] = await Promise.all([
+      queryOne("SELECT name FROM users WHERE id = ?", [row.requestor_id]),
+      row.target_team_id ? queryOne("SELECT name FROM teams WHERE id = ?", [row.target_team_id]) : null,
+    ]).catch(() => [null, null]);
+    for (const u of waitingWith) {
+      notifyUser({
+        user: u, requestId: row.id, template: "withdrawn",
+        ctx: {
+          approverName: u.name, requestorName: requestor?.name || "The requestor", fileName: row.file_name,
+          teamName: team?.name || null, requestId: row.id, withdrawnAt: Date.now(), confidential: !!row.confidential,
+        },
+      }).catch((e) => console.error("[withdraw] notice failed", e.message));
+    }
+  }
+}
+
+// The approvers a request was waiting with: the people who were told about it
+// and had not yet acted. A team's signing authority (a request to a team);
+// the signers of the step in progress (a route or a direct request) — not
+// those of later steps, who were never told about it; and, for one returned
+// for changes, whoever asked for the changes. Never the requestor themselves.
+export async function waitingApprovers(row) {
+  const ids = new Set();
+  if (row.status === "pending") {
+    if (row.target_team_id) {
+      for (const a of await query("SELECT user_id FROM signing_authority WHERE team_id = ?", [row.target_team_id])) ids.add(a.user_id);
+    }
+    for (const s of await query(
+      `SELECT sg.user_id FROM request_step_signers sg JOIN request_steps st ON st.id = sg.step_id
+        WHERE st.request_id = ? AND st.status = 'active' AND sg.status = 'pending'`, [row.id])) ids.add(s.user_id);
+  }
+  if (row.status === "changes_requested") {
+    for (const r of await query("SELECT DISTINCT requested_by FROM request_recommendations WHERE request_id = ?", [row.id])) ids.add(r.requested_by);
+  }
+  ids.delete(row.requestor_id);
+  if (!ids.size) return [];
+  return await query(`SELECT * FROM users WHERE id IN (${[...ids].map(() => "?").join(", ")}) AND active = 1`, [...ids]);
 }
 
 // ============================================================
