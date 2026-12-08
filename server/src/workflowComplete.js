@@ -22,6 +22,7 @@ import { query, queryOne, execute } from "./db.js";
 import { deploymentOrg } from "./org.js";
 import { readStored } from "./filestore.js";
 import { notifyUser } from "./notify.js";
+import { packageAttachments } from "./signedPackage.js";
 
 // Base64 grows a file by a third and the provider caps a message near 30 MB.
 export const MAX_ATTACH_BYTES = 20 * 1024 * 1024;
@@ -45,7 +46,12 @@ export async function notifyRouteOfCompletion(requestId) {
 
   const requestor = await queryOne("SELECT name FROM users WHERE id = ?", [r.requestor_id]);
   let attachment = null;
-  if (!r.confidential && r.signed_file_path && !/\.json$/i.test(r.signed_file_path)) {
+  let files = null; // a signed PDF: the signed document WITH its supporting documents (signedPackage.js)
+  if (!r.confidential && r.file_type === "pdf" && r.signed_file_path && !/\.json$/i.test(r.signed_file_path)) {
+    files = await packageAttachments(r, MAX_ATTACH_BYTES).catch((e) => { console.error("[route-complete] package failed", r.id, e.message); return null; });
+    if (files && !files.length) files = null;
+  }
+  if (!files && !r.confidential && r.signed_file_path && !/\.json$/i.test(r.signed_file_path)) {
     try {
       const bytes = await readStored("signed", r.signed_file_path);
       if (bytes.length <= MAX_ATTACH_BYTES) {
@@ -70,12 +76,12 @@ export async function notifyRouteOfCompletion(requestId) {
         ctx: {
           name: s.name, fileName: r.file_name, requestorName: requestor?.name || "the requestor",
           signers: names, confidential: !!r.confidential, requestId: r.id,
-          attached: !!attachment,
+          attached: !!(files || attachment),
         },
-        attachments: attachment ? [attachment] : undefined,
+        attachments: files || (attachment ? [attachment] : undefined),
       });
       sent++;
     } catch (e) { console.error("[route-complete] notify failed", r.id, s.id, e.message); }
   }
-  return { sent, attached: !!attachment };
+  return { sent, attached: !!(files || attachment) };
 }

@@ -20,6 +20,7 @@
 import { query, queryOne, execute } from "./db.js";
 import { readStored, deleteStored } from "./filestore.js";
 import { notifyUser } from "./notify.js";
+import { packageAttachments } from "./signedPackage.js";
 
 export const RETENTION_DAYS = Object.freeze({
   document: 7,
@@ -74,7 +75,12 @@ async function sendNotice(row, now) {
   const until = expiresAt(row);
   const confidential = !!Number(row.confidential);
   let attachment = null;
-  if (!confidential) {
+  let files = null; // a signed PDF: with its supporting documents, as one PDF (signedPackage.js)
+  if (!confidential && row.file_type === "pdf" && row.signed_file_path && !/\.json$/i.test(row.signed_file_path)) {
+    files = await packageAttachments(row, MAX_ATTACH_BYTES).catch((e) => { console.warn(`[retention] package failed ${row.id}: ${e.message}`); return null; });
+    if (files && !files.length) files = null;
+  }
+  if (!confidential && !files) {
     try {
       const c = await copyFor(row);
       if (c.bytes.length <= MAX_ATTACH_BYTES) attachment = c;
@@ -89,9 +95,9 @@ async function sendNotice(row, now) {
       template: "retention_notice",
       ctx: {
         requestorName: requestor.name, fileName: row.file_name, requestId: row.id,
-        confidential, removeOn: until, attached: !!attachment, outcome: row.status,
+        confidential, removeOn: until, attached: !!(files || attachment), outcome: row.status,
       },
-      attachments: attachment ? [attachment] : undefined,
+      attachments: files || (attachment ? [attachment] : undefined),
     });
   }
   await execute("UPDATE requests SET retention_notified_at = ? WHERE id = ? AND retention_notified_at IS NULL", [now, row.id]);

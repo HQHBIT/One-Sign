@@ -16,6 +16,7 @@ import {
   newUnlockCode, maskEmail
 } from "../confidential.js";
 import { readStored, writeStored } from "../filestore.js";
+import { signedPackage } from "../signedPackage.js";
 import { rotateMarker90CW } from "../pdf-rotation.js";
 import { pingUser, pingAdmins } from "../events.js";
 import { deploymentOrg } from "../org.js";
@@ -981,6 +982,18 @@ router.get("/:id/signed", authRequired, async (req, res, next) => {
         return res.status(403).json({ error: "Confidential documents can only be downloaded by the requestor, once fully signed" });
       }
       await logAccess(req, row.id, wantsDownload ? "download" : "view");
+    }
+    // Taking a copy away (?download=1) or printing it (?package=1): the signed
+    // document together with its supporting documents, as one PDF
+    // (signedPackage.js). Viewing in SignFlow stays the signed document alone —
+    // the supporting documents are listed beside it there.
+    if ((req.query?.download === "1" || req.query?.package === "1") && row.file_type === "pdf") {
+      const pkg = await signedPackage(row).catch((e) => { console.error("[signed] package failed", row.id, e.message); return null; });
+      if (pkg) {
+        res.set("X-Supporting-Included", String(pkg.included));
+        if (pkg.skipped.length) res.set("X-Supporting-Skipped", String(pkg.skipped.length));
+        return res.type("application/pdf").send(pkg.bytes);
+      }
     }
     res.type(row.file_type === "pdf" ? "application/pdf" : "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet");
     res.send(await readStored("signed", row.signed_file_path));
