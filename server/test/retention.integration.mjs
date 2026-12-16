@@ -18,6 +18,7 @@ import { fileURLToPath } from "node:url";
 import { config } from "dotenv";
 import bcrypt from "bcryptjs";
 import { PDFDocument } from "pdf-lib";
+import crypto from "node:crypto";
 
 const HERE = path.dirname(fileURLToPath(import.meta.url));
 const SERVER = path.join(HERE, "..");
@@ -61,9 +62,9 @@ const created = [];
 const tick = (t) => retentionTick(t, { ids: created });
 const exists = (p) => fs.access(p).then(() => true, () => false);
 
-async function create(base, requestType, extra = {}) {
+async function create(base, requestType, extra = {}, bytes = pdfBytes) {
   const fd = new FormData();
-  fd.append("file", new Blob([pdfBytes], { type: "application/pdf" }), `${requestType}.pdf`);
+  fd.append("file", new Blob([bytes], { type: "application/pdf" }), `${requestType}.pdf`);
   fd.append("targetTeamId", TEAM);
   fd.append("marker", JSON.stringify([{ page: 1, x: 20, y: 30, w: 25, h: 8 }]));
   fd.append("requestType", requestType);
@@ -158,6 +159,24 @@ try {
   const list = await j(await fetch(`${BASE}/api/requests`, { headers: auth(R) }));
   const item = list.requests?.find(x => x.id === leave.id);
   ck(item?.filesPurgedAt && item.retentionDays === 3, "the request list marks it as removed");
+
+  // ---- size: a signed copy up to 20 MB is attached; above, a link (2026-12-16) ----
+  // A 16.5 MB document once arrived as a link at the old 15 MB limit, was then
+  // removed, and had to be recovered from storage by hand.
+  const bigPdf = async (mb) => {
+    const d = await PDFDocument.create(); d.addPage([600, 800]);
+    await d.attach(crypto.randomBytes(Math.round(mb * 1048576)), "filler.bin", { mimeType: "application/octet-stream" });
+    return Buffer.from(await d.save());
+  };
+  for (const [mb, attached] of [[16.5, true], [21, false]]) {
+    const big = await create(BASE, "leave", {}, await bigPdf(mb));
+    ck(big.status === 200 && (await approve(big.id)).status === 200, `a ${mb} MB leave request is approved (${big.status})`);
+    const B = await row(big.id);
+    await tick(Number(B.finalized_at) + 3 * DAY - NOTICE_BEFORE_MS + 60_000);
+    const nb = await noticeFor(big.id);
+    ck(!!nb && /emailed it to you/.test(nb.body || "") === attached,
+      `a ${mb} MB signed copy is ${attached ? "attached" : "sent as a link"} (${nb?.body})`);
+  }
 
   // ---- a confidential request: notified, never attached ----
   const cf = await create(BASE, "confidential");

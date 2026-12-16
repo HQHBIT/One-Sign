@@ -21,6 +21,7 @@ import { query, queryOne, execute } from "./db.js";
 import { readStored, deleteStored } from "./filestore.js";
 import { notifyUser } from "./notify.js";
 import { packageAttachments } from "./signedPackage.js";
+import { MAX_ATTACH_BYTES } from "./workflowComplete.js";
 
 export const RETENTION_DAYS = Object.freeze({
   document: 7,
@@ -41,8 +42,11 @@ export const retentionDaysFor = (org, type) => (org === "hqhb" ? RETENTION_DAYS[
 const DAY = 86_400_000;
 export const NOTICE_BEFORE_MS = 2 * DAY;
 // Attachments above this go as a link instead: SendGrid caps a whole message at
-// 30 MB and base64 adds a third.
-export const MAX_ATTACH_BYTES = 15 * 1024 * 1024;
+// 30 MB and base64 adds a third. ONE limit for every email that carries a signed
+// copy — the "Fully signed" email's (workflowComplete.js, 20 MB). At 15 MB a
+// 16.5 MB document's notice went as a link, the document was then removed, and
+// it had to be recovered from storage by hand (2026-12-16).
+export { MAX_ATTACH_BYTES };
 
 // When the request was decided: finalised, rejected or withdrawn.
 const DECIDED_AT = "COALESCE(r.finalized_at, r.rejected_at, r.withdrawn_at)";
