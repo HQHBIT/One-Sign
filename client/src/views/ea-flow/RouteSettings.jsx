@@ -78,11 +78,17 @@ export function RouteSettings({ doc, executives, onSaved, onClose }) {
     <ModalShell title="Route for this document" subtitle={`${doc.title} · changes apply to this document only`} size="xl" onClose={close}>
       <div className="space-y-3">
         <div className="rounded-lg overflow-hidden" style={{ border: "1px solid var(--c-ink-10)" }}>
-          {rows.map((r) => {
+          {rows.map((r, i) => {
             const locked = r.state !== "ahead";
-            const options = r.defaultAction === "hold" ? ["hold", ...ACTIONS_OFFERED] : ACTIONS_OFFERED;
+            // A holding step may be what is stored for this paper, not only the
+            // board's default; and the card must finish at the last stage, so
+            // that one is not offered "Skip".
+            const saved = init[r.stageId]?.action;
+            const offered = r.defaultAction === "hold" || saved === "hold" || r.action === "hold"
+              ? ["hold", ...ACTIONS_OFFERED] : ACTIONS_OFFERED;
+            const options = i === rows.length - 1 ? offered.filter((a) => a !== "skip" || saved === "skip") : offered;
             return (
-              <div key={r.stageId} className="px-3 py-2.5 border-b last:border-0 grid gap-2 items-start sm:grid-cols-[9rem_10rem_10rem_minmax(0,1fr)]"
+              <div key={r.stageId} className="px-3 py-2.5 border-b last:border-0 grid gap-2 items-start sm:grid-cols-[8rem_minmax(0,1fr)_10rem] lg:grid-cols-[9rem_16rem_10rem_minmax(0,1fr)]"
                 style={{ borderColor: "var(--c-ink-08)", opacity: r.state === "passed" ? 0.6 : 1 }}>
                 <div className="text-sm font-medium flex items-center gap-1.5 min-w-0">
                   {r.state === "passed" && <Lock size={12} className="opacity-60 shrink-0" aria-label="Passed" />}
@@ -134,7 +140,7 @@ export function RouteSettings({ doc, executives, onSaved, onClose }) {
                   )}
                 </div>
 
-                <div className="text-xs leading-relaxed opacity-80">
+                <div className="text-xs leading-relaxed opacity-80 sm:col-start-2 sm:col-span-2 lg:col-start-auto lg:col-span-1">
                   {r.state === "passed" ? "Passed." : r.state === "current" ? `The card is here now. ${routeSentence(view(r))}` : routeSentence(view(r))}
                   {(r.changed || isDirty(r)) && r.state === "ahead" && <span className="ml-1 pill pill-pending">changed</span>}
                 </div>

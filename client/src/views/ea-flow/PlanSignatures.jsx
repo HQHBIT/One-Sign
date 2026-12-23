@@ -56,6 +56,10 @@ export function PlanSignatures({ doc, stages, executives, onSaved, onStagesChang
   // Which stage's reader list is open. Tick boxes for several people need room,
   // so only one stage shows them at a time.
   const [openCc, setOpenCc] = useState(null);
+  // A choice that still needs a person (stage id -> kind): shown with its
+  // picker, saved only once somebody is chosen.
+  const [pending, setPending] = useState({});
+  const unpend = (id) => setPending((p) => { const next = { ...p }; delete next[id]; return next; });
   const [byStage, setByStage] = useState(() => {
     const seed = {};
     for (const s of signatureStages) seed[s.id] = (doc.plannedBoxes?.[s.id] || []).map((b) => ({ ...b }));
@@ -92,16 +96,24 @@ export function PlanSignatures({ doc, stages, executives, onSaved, onStagesChang
     if (kind === "cc" && !extra?.ccIds?.length && !(stage.ccPeople || []).length) {
       // A reading stage with nobody on it would be refused by the server. Open
       // the list instead of failing, so the next click is the useful one.
+      setPending((p) => ({ ...p, [stage.id]: "cc" }));
       setOpenCc(stage.id);
+      setErr(null);
+      return;
+    }
+    // A choice made in the dropdown wins, "Nobody" included. Otherwise keep
+    // whoever is named; signing and concern need someone, approving does not.
+    const personId = !ONE_PERSON.includes(kind) ? null
+      : extra && "signerId" in extra ? (extra.signerId || null)
+      : (stage.signer?.id || null);
+    // Never pick somebody for the assistant: show the picker and wait.
+    if ((kind === "signature" || kind === "review") && !personId) {
+      setPending((p) => ({ ...p, [stage.id]: kind }));
+      setErr(null);
       return;
     }
     setSavingStage(stage.id); setErr(null);
     try {
-      // A choice made in the dropdown wins, "Nobody" included. Otherwise keep
-      // whoever is named; signing and concern need someone, approving does not.
-      const personId = !ONE_PERSON.includes(kind) ? null
-        : extra && "signerId" in extra ? (extra.signerId || null)
-        : (stage.signer?.id || (kind === "approval" ? null : executives[0]?.id) || null);
       const updated = await api.eaSetRoute(doc.id, [{
         stageId: stage.id, action: KIND_ACTION[kind], personId,
         peopleIds: kind === "cc" ? (extra?.ccIds || (stage.ccPeople || []).map((p) => p.id)) : [],
@@ -111,6 +123,7 @@ export function PlanSignatures({ doc, stages, executives, onSaved, onStagesChang
       if (kind !== "signature") setByStage((prev) => { const next = { ...prev }; delete next[stage.id]; return next; });
       if (kind !== "cc") setOpenCc((id) => (id === stage.id ? null : id));
       await onStagesChanged(updated);
+      unpend(stage.id);
     } catch (e) { setErr(e.message || "Could not change what that stage asks for"); }
     finally { setSavingStage(null); }
   };
@@ -200,7 +213,9 @@ export function PlanSignatures({ doc, stages, executives, onSaved, onStagesChang
             What each stage asks for — this document only · saved as you change it
           </div>
           {(stages || []).map((s, i) => {
-            const kind = kindOf(s);
+            const kind = pending[s.id] || kindOf(s);
+            // The card must finish at the last stage, so it cannot be skipped.
+            const asks = i === stages.length - 1 ? ASKS.filter(([v]) => v !== "skip" || kind === "skip") : ASKS;
             const saving = savingStage === s.id;
             const locked = isLocked(s);
             const readers = s.ccPeople || [];
@@ -213,7 +228,7 @@ export function PlanSignatures({ doc, stages, executives, onSaved, onStagesChang
                     <span className="text-[10px] opacity-60 shrink-0">{s.routeState === "current" ? "Card is here" : "Passed"}</span>
                   )}
                   <div role="group" aria-label={`What ${s.name} asks for`} className="grid grid-cols-3 w-full rounded-lg overflow-hidden" style={{ border: "1px solid var(--c-ink-10)" }}>
-                    {ASKS.map(([value, label, Icon]) => {
+                    {asks.map(([value, label, Icon]) => {
                       // Nobody to name means nothing to ask: offering it would
                       // only produce a refusal on save. Approving names nobody,
                       // so it is always available.
@@ -223,7 +238,13 @@ export function PlanSignatures({ doc, stages, executives, onSaved, onStagesChang
                         <button key={value} disabled={saving || blocked || locked} aria-pressed={on}
                           title={locked ? "The card is at or past this stage — move it back to change it"
                             : blocked ? "No active Executive to name" : undefined}
-                          onClick={() => (on ? value === "cc" && setOpenCc(openCc === s.id ? null : s.id) : setAsk(s, value))}
+                          onClick={() => {
+                            if (on) { if (value === "cc") setOpenCc(openCc === s.id ? null : s.id); return; }
+                            // Back to what is saved: just drop the unfinished choice.
+                            if (pending[s.id] && value === kindOf(s)) { unpend(s.id); setErr(null); return; }
+                            unpend(s.id);
+                            setAsk(s, value);
+                          }}
                           className="inline-flex items-center justify-center gap-1 px-2.5 py-1 text-[11px] disabled:opacity-40"
                           style={on
                             ? { backgroundColor: "var(--c-ink)", color: "var(--c-cream)" }
@@ -251,6 +272,9 @@ export function PlanSignatures({ doc, stages, executives, onSaved, onStagesChang
                       ))}
                     </select>
                   </div>
+                )}
+                {pending[s.id] && (
+                  <div className="px-3 pb-2 pl-8 text-xs opacity-60">Not saved until you choose who.</div>
                 )}
                 {kind === "cc" && (
                   <div className="px-3 pb-2 pl-8">
