@@ -166,6 +166,16 @@ try {
   r = await call(EA, "POST", `/api/ea-flow/documents/${F.id}/move`, { toStageId: TOP.id, boxes: BOX });
   ck(r.status === 200, `information never holds the card (got ${r.status})`);
 
+  // A reminder reaches the readers a route named, on a stage that is not CC on the board.
+  const M = (await j(await upload(board.id, "Paper M", RECV.id))).document;
+  await put(M.id, [{ stageId: FIN.id, action: "inform", peopleIds: [DEP] }]);
+  await call(EA, "POST", `/api/ea-flow/documents/${M.id}/move`, { toStageId: FIN.id });
+  r = await call(EA, "POST", `/api/ea-flow/documents/${M.id}/cc-remind`);
+  b = await j(r);
+  ck(r.status === 200 && b.reminded === 1, `the reader this route named can be reminded (got ${r.status}, ${b.reminded})`);
+  const rem = await queryOne("SELECT reminded_at, reminder_count FROM ea_cc_notices WHERE document_id = ? AND stage_id = ? AND user_id = ?", [M.id, FIN.id, DEP]);
+  ck(!!rem?.reminded_at && Number(rem?.reminder_count) === 1, "…and is recorded as reminded");
+
   // Planning boxes follows the route and never edits the stage.
   const G = (await j(await upload(board.id, "Paper G", RECV.id))).document;
   await put(G.id, [{ stageId: LEGAL.id, action: "sign", personId: CFO }]);

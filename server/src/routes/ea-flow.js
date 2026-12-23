@@ -1254,7 +1254,8 @@ router.post("/documents/:id/cc-remind", async (req, res, next) => {
   try {
     const d = await myDoc(req.user.id, req.params.id);
     if (!d) return res.status(404).json({ error: "Not found" });
-    const stage = await queryOne("SELECT * FROM ea_stages WHERE id = ?", [d.stage_id]);
+    const raw = await queryOne("SELECT * FROM ea_stages WHERE id = ?", [d.stage_id]);
+    const stage = applyRoute(raw, (await routeRows(d.id))[raw?.id]);
 
     // Everyone still owing a read on THIS card: the people its current CC
     // stage copied, and anyone it was sent to for review by hand. One button,
