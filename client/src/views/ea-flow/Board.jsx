@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState, lazy, Suspense } from "react";
-import { Plus, Ellipsis, Pencil, Trash2, ChevronLeft, ChevronRight, PenLine, Stamp, Clock, Eye, Download, FolderInput, FileText, FileSpreadsheet, CircleCheck, CircleAlert, Hourglass, GripVertical, BellRing, ArrowRight, ArrowLeft, ArrowDown, Send, Inbox, Megaphone } from "lucide-react";
+import { Plus, Ellipsis, Pencil, Trash2, ChevronLeft, ChevronRight, PenLine, Stamp, Clock, Eye, Download, FolderInput, FileText, FileSpreadsheet, CircleCheck, CircleAlert, Hourglass, GripVertical, BellRing, ArrowRight, ArrowLeft, ArrowDown, Send, Inbox, Megaphone, Settings2 } from "lucide-react";
 import { api } from "../../api.js";
 import { useConfirmation } from "../../lib/useConfirm.jsx";
 import { ModalShell } from "../../components/ModalShell.jsx";
@@ -10,6 +10,8 @@ import { AddDocument } from "./AddDocument.jsx";
 import { PlaceSignature } from "./PlaceSignature.jsx";
 import { SendForReview } from "./SendForReview.jsx";
 import { PlanSignatures } from "./PlanSignatures.jsx";
+import { RouteSettings } from "./RouteSettings.jsx";
+import { ACTION_LABEL, routeFor, routeStages } from "./route.js";
 import { fmtDuration, fmtWhen, stageColour, ccNames } from "./time.js";
 import { flowRows, perRowFor } from "./flowLayout.js";
 
@@ -73,6 +75,8 @@ export function Board({ board, executives, notify, onBoardChanged, layout = "til
   // ---- documents ----
   // Lay out every signature box up front, on one view of the page.
   const [planning, setPlanning] = useState(null);
+  // The route panel for one card: who does what at each stage, for that paper.
+  const [routing, setRouting] = useState(null);
 
   // Share ONE paper with people to read, without making a stage for it.
   const [reviewing, setReviewing] = useState(null);
@@ -111,20 +115,24 @@ export function Board({ board, executives, notify, onBoardChanged, layout = "til
   };
   const move = async (doc, stage, boxes) => {
     if (stage.id === doc.stageId) return;
-    // Only a signature stage needs a box. A CC stage notifies and lets go.
-    const signs = stage.kind === "signature" || (!stage.kind && stage.requiresSignature);
+    // What THIS paper does at that stage — its route may differ from the board.
+    const r = routeFor(doc, stage.id);
+    const signs = r ? r.action === "sign" : (stage.kind === "signature" || (!stage.kind && stage.requiresSignature));
+    const target = r ? { ...stage, signer: r.person || null, ccPeople: r.people || [] } : stage;
     // Already laid out for this stage? Then the card just goes. Asking again
     // for a box that has been decided is the thing pre-placing them removes.
     const planned = doc.plannedBoxes?.[stage.id]?.length > 0;
-    if (signs && !boxes && !planned) { setPlacing({ doc, stage }); return; }
+    if (signs && !boxes && !planned) { setPlacing({ doc, stage: target }); return; }
     try {
       const updated = await api.eaMove(doc.id, { toStageId: stage.id, boxes });
       setDocs((ds) => ds.map((d) => (d.id === doc.id ? updated : d)));
       setPlacing(null);
+      const action = r ? r.action : null;
       notify(
-        signs ? `Sent to ${stage.signer?.name} to sign`
-          : stage.kind === "cc" ? `${ccNames(stage)} ${(stage.ccPeople?.length ?? 1) > 1 ? "have" : "has"} been told to read ${doc.title}`
-            : `${doc.title} moved to ${stage.name}`,
+        signs ? `Sent to ${target.signer?.name} to sign`
+          : action === "concern" ? `${target.signer?.name} has been asked for their concern`
+            : (action ? action === "inform" : stage.kind === "cc") ? `${ccNames(target)} ${(target.ccPeople?.length ?? 1) > 1 ? "have" : "has"} been told to read ${doc.title}`
+              : `${doc.title} moved to ${stage.name}`,
         "success");
       await onBoardChanged();
     } catch (e) {
@@ -138,12 +146,14 @@ export function Board({ board, executives, notify, onBoardChanged, layout = "til
   const send = async (doc, boxes) => {
     const stage = stages.find((s) => s.id === doc.stageId);
     if (!stage) return;
-    if (!boxes && !(doc.plannedBoxes?.[stage.id]?.length > 0)) { setPlacing({ doc, stage, send: true }); return; }
+    const r = routeFor(doc, stage.id);
+    const target = r ? { ...stage, signer: r.person || null } : stage;
+    if (!boxes && !(doc.plannedBoxes?.[stage.id]?.length > 0)) { setPlacing({ doc, stage: target, send: true }); return; }
     try {
       const updated = await api.eaSend(doc.id, { boxes });
       setDocs((ds) => ds.map((d) => (d.id === doc.id ? updated : d)));
       setPlacing(null);
-      notify(`Sent to ${stage.signer?.name || "the signatory"} to sign`, "success");
+      notify(`Sent to ${target.signer?.name || "the signatory"} to sign`, "success");
       await onBoardChanged();
     } catch (e) {
       if (placing) throw e;
@@ -218,6 +228,7 @@ export function Board({ board, executives, notify, onBoardChanged, layout = "til
     stages, tick, onMove: move, onOpen: open, onDownload: download, onRemove: removeDoc,
     onRemind: remind, onReview: (d) => setReviewing(d), onPlan: (d) => setPlanning(d), onSend: send,
     onApprove: approve, onUnapprove: unapprove, approving,
+    onRoute: (d) => setRouting(d),
   };
   const docsIn = (s) => (docs || []).filter((d) => d.stageId === s.id);
   // What a stage asks for, in the same words as the stage editor.
@@ -296,7 +307,7 @@ export function Board({ board, executives, notify, onBoardChanged, layout = "til
             // column can start one — not only the first.
             onAddHere={() => setAdding({ stageId: s.id })}
             onMove={move} onOpen={open} onDownload={download} onRemove={removeDoc}
-            onRemind={remind} onReview={(d) => setReviewing(d)} onPlan={(d) => setPlanning(d)} onSend={send}
+            onRemind={remind} onReview={(d) => setReviewing(d)} onPlan={(d) => setPlanning(d)} onRoute={(d) => setRouting(d)} onSend={send}
             onApprove={approve} onUnapprove={unapprove} approving={approving} reminding={reminding} />
         );
       }} />
@@ -307,10 +318,13 @@ export function Board({ board, executives, notify, onBoardChanged, layout = "til
       {stageModal && <StageEditor stage={stageModal.stage} executives={executives} onSave={saveStage} onClose={() => setStageModal(null)} />}
       {adding && <AddDocument stages={stages} initialStageId={adding.stageId} onAdd={addDoc} onClose={() => setAdding(null)} />}
       {planning && (
-        <PlanSignatures doc={planning} stages={stages} executives={executives}
-          // Changing what a stage asks for changes the board itself, so the
-          // columns behind the dialog have to catch up straight away.
-          onStagesChanged={onBoardChanged}
+        <PlanSignatures doc={planning} stages={routeStages(planning, stages)} executives={executives}
+          // What each stage asks for is now THIS paper's route, so the dialog
+          // refreshes from the document it just changed — the board is untouched.
+          onStagesChanged={(updated) => {
+            setDocs((ds) => ds.map((d) => (d.id === updated.id ? updated : d)));
+            setPlanning(updated);
+          }}
           // "Save and send": setting the boxes is when the assistant means it to
           // go — so it goes, to the stage it is in or the next one that signs.
           onSaved={async (updated, next) => {
@@ -320,6 +334,15 @@ export function Board({ board, executives, notify, onBoardChanged, layout = "til
             notify("Signature layout saved", "success");
           }}
           onClose={() => setPlanning(null)} />
+      )}
+      {routing && (
+        <RouteSettings doc={routing} executives={executives}
+          onSaved={(updated, message) => {
+            setDocs((ds) => ds.map((d) => (d.id === updated.id ? updated : d)));
+            setRouting(null);
+            notify(message, "success");
+          }}
+          onClose={() => setRouting(null)} />
       )}
       {reviewing && (
         <SendForReview doc={reviewing} executives={executives} already={reviewing.review?.people}
@@ -385,7 +408,7 @@ function FlowGrid({ count, renderStage }) {
   );
 }
 
-function StageColumn({ stage, index, total, colour, docs, stages, tick, menuOpen, menuRef, onMenu, onEdit, onDelete, onShift, onDrop, onAddHere, onMove, onOpen, onDownload, onRemove, onRemind, onReview, onPlan, onSend, onApprove, onUnapprove, approving, reminding }) {
+function StageColumn({ stage, index, total, colour, docs, stages, tick, menuOpen, menuRef, onMenu, onEdit, onDelete, onShift, onDrop, onAddHere, onMove, onOpen, onDownload, onRemove, onRemind, onReview, onPlan, onRoute, onSend, onApprove, onUnapprove, approving, reminding }) {
   const [over, setOver] = useState(false);
   return (
     // A card, like every other surface in the app, rather than the flat grey
@@ -443,7 +466,7 @@ function StageColumn({ stage, index, total, colour, docs, stages, tick, menuOpen
         )}
       </div>
       <div className="px-2 pb-2 space-y-2 flex-1">
-        {docs.map((d) => <Card key={d.id} doc={d} stage={stage} stages={stages} tick={tick} onMove={onMove} onOpen={onOpen} onDownload={onDownload} onRemove={onRemove} onRemind={onRemind} onReview={onReview} onPlan={onPlan} onSend={onSend} onApprove={onApprove} onUnapprove={onUnapprove} approving={approving} reminding={reminding === d.id} />)}
+        {docs.map((d) => <Card key={d.id} doc={d} stage={stage} stages={stages} tick={tick} onMove={onMove} onOpen={onOpen} onDownload={onDownload} onRemove={onRemove} onRemind={onRemind} onReview={onReview} onPlan={onPlan} onRoute={onRoute} onSend={onSend} onApprove={onApprove} onUnapprove={onUnapprove} approving={approving} reminding={reminding === d.id} />)}
         {/* The empty state was a dead label on every column but the first,
             which quietly said "documents begin over there". It is the same
             invitation everywhere now, and it is clickable. */}
@@ -461,7 +484,7 @@ function StageColumn({ stage, index, total, colour, docs, stages, tick, menuOpen
   );
 }
 
-function Card({ doc, stage, stages, tick, onMove, onOpen, onDownload, onRemove, onRemind, onReview, onPlan, onSend, onApprove, onUnapprove, approving, reminding }) {
+function Card({ doc, stage, stages, tick, onMove, onOpen, onDownload, onRemove, onRemind, onReview, onPlan, onRoute, onSend, onApprove, onUnapprove, approving, reminding }) {
   const [menu, setMenu] = useState(false);
   const ref = useRef(null);
   // How many signatories already have a box waiting for them. On the button, so
@@ -495,6 +518,9 @@ function Card({ doc, stage, stages, tick, onMove, onOpen, onDownload, onRemove, 
     .map((a) => `${a.stageName} — approved ${fmtWhen(a.at)}${a.by ? ` by ${a.by}` : ""}`)
     .join("\n");
   const rq = doc.request;
+  // What this paper does where it is now, and next — from its own route.
+  const hereRoute = routeFor(doc, doc.stageId);
+  const nextUp = doc.next;
   const status = rq ? (rq.status === "approved" || rq.status === "approved_pending" ? "signed" : rq.status === "rejected" ? "rejected" : rq.status === "pending" ? "waiting" : "other") : null;
   const inStage = Date.now() - doc.enteredStageAt; void tick;
 
@@ -518,7 +544,16 @@ function Card({ doc, stage, stages, tick, onMove, onOpen, onDownload, onRemove, 
           <div className="font-medium text-sm leading-snug break-words">{doc.title}</div>
           <div className="text-[11px] opacity-50 truncate">{doc.fileName}{doc.currentFile === "signed" ? " · signed" : ""}</div>
         </div>
+        <button className="btn-ghost px-1.5 py-1 shrink-0" onClick={() => onRoute(doc)}
+          aria-label="Route for this document" title="Route for this document — who does what at each stage">
+          <Settings2 size={14} />
+        </button>
       </div>
+      {nextUp && (
+        <div className="text-[11px] opacity-70 truncate" title={`Next: ${nextUp.stageName}`}>
+          Next: {nextUp.stageName} · {nextUp.person?.name ? `${nextUp.person.name} · ` : ""}{ACTION_LABEL[nextUp.action]}
+        </div>
+      )}
       {doc.note && <div className="text-xs opacity-60 line-clamp-2">{doc.note}</div>}
       <div className="flex items-center gap-1.5 flex-wrap">
         <span className="pill" style={{ backgroundColor: "rgba(15,26,46,.06)", textTransform: "none", letterSpacing: 0 }} title={`In ${stage.name} since ${fmtWhen(doc.enteredStageAt)}`}><Clock size={10} /> {fmtDuration(inStage)}</span>
@@ -600,7 +635,7 @@ function Card({ doc, stage, stages, tick, onMove, onOpen, onDownload, onRemove, 
       {(doc.notSent || status === "rejected") && (
         <button className="btn-gold text-xs w-full justify-center" onClick={() => onSend(doc)}
           title="Put it in their queue and email them, exactly like a normal request">
-          <Send size={12} /> {status === "rejected" ? "Send again to" : "Send to"} {stage.signer?.name || "the signatory"}
+          <Send size={12} /> {status === "rejected" ? "Send again to" : "Send to"} {hereRoute?.person?.name || stage.signer?.name || "the signatory"}
         </button>
       )}
       {/* Wraps onto a second line in a narrow tile instead of spilling out of
@@ -643,11 +678,19 @@ function Card({ doc, stage, stages, tick, onMove, onOpen, onDownload, onRemove, 
           title={doc.waitingForSignature ? `Waiting for ${rq?.signerName} to sign` : "Move to another stage"}><FolderInput size={12} /> Move to…</button>
         {menu && (
           <div className="absolute right-0 top-full mt-1 z-20 rounded-lg overflow-hidden text-sm" style={{ backgroundColor: "var(--c-paper)", border: "1px solid var(--c-ink-10)", boxShadow: "0 8px 24px rgba(15,26,46,.16)", minWidth: 200 }}>
+            {nextUp && (
+              <button className="w-full text-left px-3 py-2 flex items-center gap-2 hover:bg-black/5 border-b font-medium" style={{ borderColor: "var(--c-ink-10)" }}
+                onClick={() => { setMenu(false); const s = stages.find((x) => x.id === nextUp.stageId); if (s) onMove(doc, s); }}>
+                <ArrowRight size={13} className="opacity-70" /> <span className="flex-1 truncate">Next: {nextUp.stageName}</span>
+              </button>
+            )}
             {stages.filter((s) => s.id !== doc.stageId).map((s, i) => (
               <button key={s.id} className="w-full text-left px-3 py-2 flex items-center gap-2 hover:bg-black/5" onClick={() => { setMenu(false); onMove(doc, s); }}>
                 <span className="w-2 h-2 rounded-full" style={{ backgroundColor: stageColour(stages.indexOf(s)) }} />
                 <span className="flex-1 truncate">{s.name}</span>
-                {s.requiresSignature && <PenLine size={11} className="opacity-50" />}
+                {routeFor(doc, s.id)?.action === "skip"
+                  ? <span className="text-[10px] opacity-50">skipped</span>
+                  : (routeFor(doc, s.id) ? routeFor(doc, s.id).action === "sign" : s.requiresSignature) && <PenLine size={11} className="opacity-50" />}
               </button>
             ))}
             {/* A stamp is a record, and a record that cannot be corrected is a
