@@ -150,7 +150,17 @@ export function PlanSignatures({ doc, stages, executives, onSaved, onStagesChang
 
   const onAddMarker = (page, x, y, w, h) => {
     if (!active) return;
+    const first = !(byStage[active] || []).length;
     setByStage((prev) => ({ ...prev, [active]: [...(prev[active] || []), { page, x, y, w, h }] }));
+    // Their first box is down: move on to the next signatory who has none, so
+    // placing everyone is click, click, click. A second box for the same person
+    // (initials on another page) is one tap on their name.
+    if (first) {
+      const at = signatureStages.findIndex((s) => s.id === active);
+      const rest = [...signatureStages.slice(at + 1), ...signatureStages.slice(0, at)];
+      const next = rest.find((s) => !(byStage[s.id] || []).length);
+      if (next) setActive(next.id);
+    }
   };
   const onUpdateMarker = (id, patch) => {
     const at = parseMarkerId(id);
@@ -304,33 +314,40 @@ export function PlanSignatures({ doc, stages, executives, onSaved, onStagesChang
 
         {err && <div className="text-xs" style={{ color: "var(--c-rust)" }}>{err}</div>}
 
+      </div>
+
+      <div className="min-w-0">
+        {/* Whose box the next click lands on. It sits right above the page:
+            down in the left column, under a long list of stages, it was out of
+            sight, so every box went to the first signatory (owner, 2026-12-23). */}
         {signatureStages.length > 0 && (
-          <div>
-            <div className="text-[10px] tracking-widest uppercase opacity-50 mb-1.5">Whose box you are placing</div>
-            {/* Whose box the next click-drag belongs to. */}
-            <div className="flex flex-wrap gap-1.5">
+          <div className="sticky -top-6 z-10 pt-1 pb-2" style={{ backgroundColor: "var(--c-cream)" }}>
+            <div className="text-[10px] tracking-widest uppercase opacity-60 mb-1.5">
+              Next box is for — pick a name, then click the page
+            </div>
+            <div className="flex flex-wrap gap-1.5" role="group" aria-label="Whose box you are placing">
               {signatureStages.map((s) => {
                 const i = (stages || []).findIndex((x) => x.id === s.id);
+                const colour = stageColour(i < 0 ? 0 : i);
                 const n = (byStage[s.id] || []).length;
                 const on = active === s.id;
                 return (
-                  <button key={s.id} onClick={() => setActive(s.id)}
+                  <button key={s.id} onClick={() => setActive(s.id)} aria-pressed={on}
                     className="inline-flex items-center gap-1.5 rounded-full px-3 py-1.5 text-xs"
                     style={on
-                      ? { backgroundColor: "var(--c-ink)", color: "var(--c-cream)" }
+                      ? { backgroundColor: "var(--c-ink)", color: "var(--c-cream)", boxShadow: `0 0 0 2px ${colour}` }
                       : { backgroundColor: "rgba(15,26,46,.06)" }}>
-                    <span className="w-2.5 h-2.5 rounded-full" style={{ backgroundColor: stageColour(i < 0 ? 0 : i) }} />
-                    <span className="max-w-[10rem] truncate">{s.signer?.name || s.name}</span>
-                    {n > 0 ? <Check size={12} /> : <span className="opacity-60">· none</span>}
+                    <span className="w-2.5 h-2.5 rounded-full" style={{ backgroundColor: colour }} />
+                    <span className="max-w-[12rem] truncate">{s.signer?.name || s.name}</span>
+                    {n > 0
+                      ? <><Check size={12} />{n > 1 && <span className="opacity-70">{n}</span>}</>
+                      : <span className="opacity-60">· none yet</span>}
                   </button>
                 );
               })}
             </div>
           </div>
         )}
-      </div>
-
-      <div className="min-w-0">
         {signatureStages.length === 0 ? (
           <div className="text-sm opacity-70 rounded-lg p-3" style={{ backgroundColor: "rgba(15,26,46,.04)" }}>
             No stage asks for a signature on this document, so there is no box to place.
