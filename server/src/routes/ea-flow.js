@@ -758,6 +758,13 @@ router.put("/stages/:id", async (req, res, next) => {
   } catch (e) { next(e); }
 });
 
+// A card completes only on reaching the last stage, so whichever stage is last
+// after stages move or go cannot stay skipped for any document: it falls back
+// to the board's own setting.
+const clearSkipOnLastStage = (boardId) => execute(
+  `DELETE FROM ea_document_route WHERE action = 'skip'
+      AND stage_id = (SELECT id FROM ea_stages WHERE board_id = ? ORDER BY position DESC LIMIT 1)`, [boardId]);
+
 router.delete("/stages/:id", async (req, res, next) => {
   try {
     const s = await myStage(req.user.id, req.params.id);
@@ -768,6 +775,7 @@ router.delete("/stages/:id", async (req, res, next) => {
     // Close the gap so positions stay 1..n.
     const rest = await boardStages(s.board_id);
     for (let i = 0; i < rest.length; i++) await execute("UPDATE ea_stages SET position = ? WHERE id = ?", [i + 1, rest[i].id]);
+    await clearSkipOnLastStage(s.board_id);
     res.json({ ok: true });
   } catch (e) { next(e); }
 });
@@ -782,6 +790,7 @@ router.put("/boards/:id/stages/order", async (req, res, next) => {
     if (!ids || ids.length !== current.length || new Set(ids).size !== ids.length || !ids.every((id) => current.includes(id)))
       return res.status(400).json({ error: "Send every stage of the board, once, in the new order" });
     for (let i = 0; i < ids.length; i++) await execute("UPDATE ea_stages SET position = ? WHERE id = ?", [i + 1, ids[i]]);
+    await clearSkipOnLastStage(b.id);
     res.json({ stages: await Promise.all((await boardStages(b.id)).map(stageOut)) });
   } catch (e) { next(e); }
 });

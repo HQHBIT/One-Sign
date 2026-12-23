@@ -249,6 +249,20 @@ try {
   for (const d of all) if (JSON.stringify(d.route) !== JSON.stringify(await routeOf(d.id))) differ.push(d.title);
   ck(all.length > 5 && !differ.length, `the board list and each card's own route agree (${all.length} cards, differ: ${differ.join() || "none"})`);
 
+  // A skipped stage that becomes the last one drops the skip, or the card could
+  // never complete.
+  const short = (await j(await call(EA, "POST", "/api/ea-flow/boards", { name: `Short ${T}` }))).board;
+  const plain = async (name) => (await j(await call(EA, "POST", `/api/ea-flow/boards/${short.id}/stages`, { name, kind: "plain" }))).stage;
+  const s1 = await plain("One"), s2 = await plain("Two"), s3 = await plain("Three");
+  const L = (await j(await upload(short.id, "Paper L", s1.id))).document;
+  await setUp(L.id, [{ stageId: s2.id, action: "skip" }]);
+  r = await call(EA, "DELETE", `/api/ea-flow/stages/${s3.id}`);
+  const skipLeft = await queryOne("SELECT 1 x FROM ea_document_route WHERE document_id = ? AND stage_id = ?", [L.id, s2.id]);
+  const cL = await cardOf(short.id, L.id);
+  ck(r.status === 200 && !skipLeft && cL?.next?.stageId === s2.id, `a skipped stage that becomes last drops the skip (got ${r.status}, next ${cL?.next?.stageName})`);
+  const done = await j(await call(EA, "POST", `/api/ea-flow/documents/${L.id}/move`, { toStageId: s2.id }));
+  ck(!!done.document?.completedAt, "…and the card completes there");
+
   // ---------- Task 5: the executive's side ----------
   // B sits at Finance asking the CFO for concern (Task 4). The board stage is a
   // SIGNATURE stage, so this only works if the reader reads B's route.
