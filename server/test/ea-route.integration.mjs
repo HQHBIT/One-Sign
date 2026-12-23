@@ -91,7 +91,32 @@ try {
   const other = await call(EA, "GET", `/api/ea-flow/documents/nope_${T}/route`);
   ck(other.status === 404, `an unknown document answers 404 (got ${other.status})`);
 
-  // ---------- Task 3 checks go here ----------
+  // ---------- Task 3: changing the route ----------
+  const put = (docId, stages) => call(EA, "PUT", `/api/ea-flow/documents/${docId}/route`, { stages });
+  let r = await put(A.id, [{ stageId: FIN.id, action: "concern", personId: CFO }]);
+  let b = await j(r);
+  ck(r.status === 200 && step(b.document?.route || [], FIN.id)?.action === "concern" && step(b.document.route, FIN.id).changed, "Finance set to Concern for Paper A");
+  ck((await queryOne("SELECT stage_kind, signer_id FROM ea_stages WHERE id = ?", [FIN.id])).stage_kind === "signature", "the board's stage is untouched");
+
+  r = await put(A.id, [{ stageId: TOP.id, action: "sign", personId: STAFF }]);
+  ck(r.status === 400, `a non-Executive cannot be named (got ${r.status})`);
+  r = await put(A.id, [{ stageId: TOP.id, action: "sign" }]);
+  ck(r.status === 400, `Sign needs a person (got ${r.status})`);
+  r = await put(A.id, [{ stageId: LEGAL.id, action: "inform", peopleIds: [] }]);
+  ck(r.status === 400, `For information needs at least one person (got ${r.status})`);
+  r = await put(A.id, [{ stageId: TOP.id, action: "dance", personId: CEO }]);
+  ck(r.status === 400, `an unknown action is refused (got ${r.status})`);
+  r = await put(A.id, [{ stageId: RECV.id, action: "skip" }]);
+  ck(r.status === 409, `the stage the card is on is locked (got ${r.status})`);
+
+  r = await put(A.id, [{ stageId: TOP.id, action: "sign", personId: CEO }]);
+  ck(r.status === 200 && !(await queryOne("SELECT 1 x FROM ea_document_route WHERE document_id = ? AND stage_id = ?", [A.id, TOP.id])),
+    "a choice equal to the stage's own setting is not stored");
+  r = await put(A.id, [{ stageId: TOP.id, action: "sign", personId: DEP }]);
+  ck(r.status === 200 && step((await j(r)).document.route, TOP.id).person?.id === DEP, "the person can be swapped for another Executive");
+
+  const reset = await j(await call(EA, "DELETE", `/api/ea-flow/documents/${A.id}/route`));
+  ck(reset.document?.route?.every((x) => !x.changed), "reset returns every stage ahead to the board's setting");
   // ---------- Task 4 checks go here ----------
   // ---------- Task 5 checks go here ----------
 } finally {

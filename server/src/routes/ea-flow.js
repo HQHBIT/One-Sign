@@ -1081,6 +1081,90 @@ router.get("/documents/:id/route", async (req, res, next) => {
   } catch (e) { next(e); }
 });
 
+// PUT { stages: [{ stageId, action, personId?, peopleIds? }] } — change what
+// some stages do for THIS paper. Stages not listed keep their current choice.
+// A choice equal to the stage's own setting is stored as "no change".
+router.put("/documents/:id/route", async (req, res, next) => {
+  try {
+    const d = await myDoc(req.user.id, req.params.id);
+    if (!d) return res.status(404).json({ error: "Not found" });
+    const list = Array.isArray(req.body?.stages) ? req.body.stages : null;
+    if (!list) return res.status(400).json({ error: "Send the stages to change" });
+    const stages = await boardStages(d.board_id);
+    const here = stages.find((s) => s.id === d.stage_id);
+    const herePos = here ? Number(here.position) : -1;
+    const rows = await routeRows(d.id);
+
+    const writes = [];
+    for (const item of list) {
+      const s = stages.find((x) => x.id === String(item?.stageId || ""));
+      if (!s) return res.status(400).json({ error: "Choose a stage on this board" });
+      const action = String(item?.action || "");
+      if (!ROUTE_ACTIONS.includes(action)) return res.status(400).json({ error: `Choose what happens at "${s.name}"` });
+      const wantsPerson = ["sign", "concern", "approve"].includes(action);
+      const choice = {
+        action,
+        personId: wantsPerson && item?.personId ? String(item.personId) : null,
+        peopleIds: action === "inform" && Array.isArray(item?.peopleIds) ? [...new Set(item.peopleIds.map(String))] : [],
+      };
+      const defaults = await stageDefaults(s);
+      const current = rows[s.id] ? choiceOfRow(rows[s.id]) : defaults;
+      if (sameChoice(choice, current)) continue;
+
+      // Only stages ahead of the card. Arriving is when its person is asked.
+      if (Number(s.position) <= herePos) {
+        return res.status(409).json({ error: s.id === d.stage_id
+          ? `The card is at "${s.name}" now — move it back to change this stage`
+          : `"${s.name}" is behind the card — move it back to change this stage` });
+      }
+      if ((action === "sign" || action === "concern") && !choice.personId) {
+        return res.status(400).json({ error: `Choose who ${action === "sign" ? "signs" : "gives their concern"} at "${s.name}"` });
+      }
+      if (action === "inform" && !choice.peopleIds.length) {
+        return res.status(400).json({ error: `Choose who is shown it at "${s.name}"` });
+      }
+      // Executive Management only (owner, 2026-10-31) — except the person the
+      // stage itself already names, who keeps working ("chosen earlier").
+      const grandfathered = new Set([defaults.personId, ...defaults.peopleIds].filter(Boolean));
+      for (const id of [choice.personId, ...choice.peopleIds].filter(Boolean)) {
+        if (grandfathered.has(id) ? !(await stillSignable(id)) && !(await signableExecutive(id)) : !(await signableExecutive(id))) {
+          return res.status(400).json({ error: `Only Executive Management can be named at "${s.name}"` });
+        }
+      }
+      writes.push({ s, choice, isDefault: sameChoice(choice, defaults) });
+    }
+
+    const at = Date.now();
+    for (const { s, choice, isDefault } of writes) {
+      if (isDefault) {
+        await execute("DELETE FROM ea_document_route WHERE document_id = ? AND stage_id = ?", [d.id, s.id]);
+      } else {
+        await execute(
+          `INSERT INTO ea_document_route (document_id, stage_id, action, person_id, people_json, updated_at, updated_by)
+           VALUES (?, ?, ?, ?, ?, ?, ?)
+           ON DUPLICATE KEY UPDATE action = VALUES(action), person_id = VALUES(person_id), people_json = VALUES(people_json),
+                                   updated_at = VALUES(updated_at), updated_by = VALUES(updated_by)`,
+          [d.id, s.id, choice.action, choice.personId, choice.action === "inform" ? JSON.stringify(choice.peopleIds) : null, at, req.user.id]);
+      }
+    }
+    res.json({ document: await docOut(await queryOne("SELECT * FROM ea_documents WHERE id = ?", [d.id])) });
+  } catch (e) { next(e); }
+});
+
+// DELETE — every stage AHEAD of the card back to the board's own setting.
+// Stages already passed keep their record of what was done there.
+router.delete("/documents/:id/route", async (req, res, next) => {
+  try {
+    const d = await myDoc(req.user.id, req.params.id);
+    if (!d) return res.status(404).json({ error: "Not found" });
+    const here = await queryOne("SELECT position FROM ea_stages WHERE id = ?", [d.stage_id]);
+    await execute(
+      `DELETE r FROM ea_document_route r JOIN ea_stages s ON s.id = r.stage_id
+        WHERE r.document_id = ? AND s.position > ?`, [d.id, here ? Number(here.position) : -1]);
+    res.json({ document: await docOut(await queryOne("SELECT * FROM ea_documents WHERE id = ?", [d.id])) });
+  } catch (e) { next(e); }
+});
+
 // ---------- lay out every signature box up front ----------
 // A paper that three people must sign has three boxes to place. Asked for one
 // at a time, days apart, the assistant never sees them together and cannot tell
