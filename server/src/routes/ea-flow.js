@@ -363,7 +363,7 @@ async function sourceFor(requestId) {
 // notify false records the ask without emailing: the stage still appears in
 // that person's list, they are simply not told by email. The record and the
 // notification are separate things, and the switch only governs the second.
-async function noticeCc({ doc, stage, person, at, source = "stage", notify = true }) {
+async function noticeCc({ doc, stage, person, at, source = "stage", notify = true, asks = null }) {
   if (source === "adhoc") {
     // Belongs to the document rather than a stage, so the unique key cannot
     // catch a repeat — refresh by hand, which is also what makes sending the
@@ -393,7 +393,7 @@ async function noticeCc({ doc, stage, person, at, source = "stage", notify = tru
     template: "ea_cc_notice",
     // A one-off review has no stage to name; the email simply says it was
     // shared to read, which is all the reader needs to know either way.
-    ctx: { name: to.name, title: doc.title, stageName: source === "adhoc" ? "" : stage?.name, documentId: doc.id },
+    ctx: { name: to.name, title: doc.title, stageName: source === "adhoc" ? "" : stage?.name, documentId: doc.id, asks },
   }).catch(() => {});
 }
 
@@ -1015,7 +1015,8 @@ async function enterStage({ doc, from, to, boxes, actor, at }) {
     // Everyone on the stage, not the first of them. A stage whose people have
     // all been deactivated would silently copy nobody, so that is refused —
     // the assistant should know the stage no longer does anything.
-    const people = await ccRecipients(to.id);
+    // This paper's own readers when its route names them; else the stage's.
+    const people = to.route_people ? await routePeople(to.route_people) : await ccRecipients(to.id);
     if (!people.length) return { status: 400, error: "Nobody on this stage can be shown the document any more — edit the stage" };
     for (const person of people) await noticeCc({ doc, stage: to, person, at: now, notify: notifiesHolder(to) });
   }
@@ -1029,7 +1030,7 @@ async function enterStage({ doc, from, to, boxes, actor, at }) {
     if (!person) {
       return { status: 400, error: "The person this stage names is no longer active — edit the stage" };
     }
-    await noticeCc({ doc, stage: to, person, at: now, notify: notifiesHolder(to) });
+    await noticeCc({ doc, stage: to, person, at: now, notify: notifiesHolder(to), asks: isReview(to) ? "concern" : "approve" });
   }
 
   if (isApproval(to) && !holderOf(to)) {
@@ -1188,13 +1189,16 @@ router.put("/documents/:id/planned-boxes", async (req, res, next) => {
     }
 
     const stages = await boardStages(d.board_id);
+    const rows = await routeRows(d.id);
     const out = {};
     for (const [stageId, boxes] of Object.entries(body)) {
       const stage = stages.find((s) => s.id === stageId);
       // Only a signature stage has anything to do with a box. Refusing rather
       // than ignoring, so a plan can never silently lose part of itself.
       if (!stage) return res.status(400).json({ error: "Choose a stage on this board" });
-      if (!needsSignature(stage)) return res.status(400).json({ error: `"${stage.name}" does not ask for a signature` });
+      if (!needsSignature(applyRoute(stage, rows[stage.id]))) {
+        return res.status(400).json({ error: `"${stage.name}" does not ask for a signature on this document` });
+      }
       const list = Array.isArray(boxes) ? boxes : [];
       if (list.some((b) => !validBox(b))) return res.status(400).json({ error: "A signature box is missing its position" });
       // An empty list means "no plan for this stage" — the card will ask when
@@ -1303,21 +1307,25 @@ router.post("/documents/:id/move", async (req, res, next) => {
     if (!to || to.board_id !== d.board_id) return res.status(400).json({ error: "Choose a stage on this board" });
     if (to.id === d.stage_id) return res.status(400).json({ error: "The document is already there" });
     const from = await queryOne("SELECT * FROM ea_stages WHERE id = ?", [d.stage_id]);
+    // Both stages as THIS paper meets them.
+    const rows = await routeRows(d.id);
+    const fromHere = applyRoute(from, rows[from?.id]);
+    const toThere = applyRoute(to, rows[to.id]);
     const rq = await requestFor(d);
 
     // A signature stage still holds the card until it is signed. A CC stage
     // never does — being asked to read something is not a gate.
-    if (needsSignature(from) && isWaiting(rq)) {
+    if (needsSignature(fromHere) && isWaiting(rq)) {
       return res.status(409).json({ error: `Waiting for ${rq.signerName || "the signatory"} to sign` });
     }
     // The same hold, for a stage that asks someone to read and sign off, or to
     // approve. A card does not leave until they have.
-    if (waitsForHolder(from) && !(await holderSignedOff(d, from))) {
-      const who = await queryOne("SELECT name FROM users WHERE id = ?", [holderOf(from)]);
+    if (waitsForHolder(fromHere) && !(await holderSignedOff(d, fromHere))) {
+      const who = await queryOne("SELECT name FROM users WHERE id = ?", [holderOf(fromHere)]);
       return res.status(409).json({ error: `Waiting for ${who?.name || "the person named here"} at "${from.name}"` });
     }
 
-    const bad = await enterStage({ doc: d, from, to, boxes: parseBoxes(req.body?.boxes), actor: req.user });
+    const bad = await enterStage({ doc: d, from: fromHere, to: toThere, boxes: parseBoxes(req.body?.boxes), actor: req.user });
     if (bad) return res.status(bad.status).json({ error: bad.error });
     res.json({ document: await docOut(await queryOne("SELECT * FROM ea_documents WHERE id = ?", [d.id])) });
   } catch (e) { next(e); }
@@ -1331,7 +1339,8 @@ router.post("/documents/:id/send", async (req, res, next) => {
   try {
     const d = await myDoc(req.user.id, req.params.id);
     if (!d) return res.status(404).json({ error: "Not found" });
-    const stage = await queryOne("SELECT * FROM ea_stages WHERE id = ?", [d.stage_id]);
+    const raw = await queryOne("SELECT * FROM ea_stages WHERE id = ?", [d.stage_id]);
+    const stage = applyRoute(raw, (await routeRows(d.id))[raw?.id]);
     if (!needsSignature(stage)) return res.status(400).json({ error: `"${stage?.name}" does not ask for a signature — move the card to a stage that does` });
     const arrival = await arrivalIn(d);
     if (arrival?.request_id) {
@@ -1379,13 +1388,14 @@ router.post("/documents/:id/approve", async (req, res, next) => {
     // holds the card whatever anybody approves, so say so rather than offering
     // a move the move route would refuse.
     const stages = await boardStages(d.board_id);
-    const next = stages.find((s) => Number(s.position) > Number(stage.position)) || null;
+    const rows = await routeRows(d.id);
+    const next = stages.find((s) => Number(s.position) > Number(stage.position) && rows[s.id]?.action !== "skip") || null;
     const rq = await requestFor(d);
-    const held = needsSignature(stage) && isWaiting(rq);
+    const held = needsSignature(applyRoute(stage, rows[stage.id])) && isWaiting(rq);
     res.json({
       document: await docOut(await queryOne("SELECT * FROM ea_documents WHERE id = ?", [d.id])),
       approvedAt: at,
-      nextStage: next ? { id: next.id, name: next.name, kind: kindOf(next) } : null,
+      nextStage: next ? { id: next.id, name: next.name, kind: kindOf(applyRoute(next, rows[next.id])) } : null,
       heldBy: held ? (rq.signerName || "the signatory") : null,
     });
   } catch (e) { next(e); }

@@ -40,11 +40,12 @@ const j = async (r) => { try { return await r.json(); } catch { return {}; } };
 const BOX = [{ page: 1, x: 10, y: 80, w: 25, h: 8 }];
 
 const pdf = await (async () => { const d = await PDFDocument.create(); d.addPage([595, 842]); return Buffer.from(await d.save()); })();
-const upload = (boardId, title, stageId) => {
+const upload = (boardId, title, stageId, boxes) => {
   const fd = new FormData();
   fd.append("file", new Blob([pdf], { type: "application/pdf" }), "paper.pdf");
   fd.append("title", title);
   if (stageId) fd.append("stageId", stageId);
+  if (boxes) fd.append("boxes", JSON.stringify(boxes));
   return fetch(`${BASE}/api/ea-flow/boards/${boardId}/documents`, { method: "POST", headers: hdr(EA, false), body: fd });
 };
 const signerOf = async (requestId) => (await queryOne(
@@ -119,14 +120,67 @@ try {
   ck(r.status === 400, `blank people ids do not count as a person (got ${r.status})`);
   r = await put(A.id, [{ stageId: TOP.id, action: "sign", personId: DEP }, { stageId: TOP.id, action: "skip" }]);
   ck(r.status === 400, `the same stage twice in one request is refused (got ${r.status})`);
-  const D = (await j(await upload(board.id, "Paper D", RECV.id))).document;
-  const moved = await call(EA, "POST", `/api/ea-flow/documents/${D.id}/move`, { toStageId: FIN.id, boxes: BOX });
-  r = await put(D.id, [{ stageId: RECV.id, action: "skip" }]);
+  const PASSED = (await j(await upload(board.id, "Paper passed", RECV.id))).document;
+  const moved = await call(EA, "POST", `/api/ea-flow/documents/${PASSED.id}/move`, { toStageId: FIN.id, boxes: BOX });
+  r = await put(PASSED.id, [{ stageId: RECV.id, action: "skip" }]);
   ck(moved.status === 200 && r.status === 409, `a passed stage is locked (move ${moved.status}, put ${r.status})`);
 
   const reset = await j(await call(EA, "DELETE", `/api/ea-flow/documents/${A.id}/route`));
   ck(reset.document?.route?.every((x) => !x.changed), "reset returns every stage ahead to the board's setting");
-  // ---------- Task 4 checks go here ----------
+  // ---------- Task 4: the route is what happens ----------
+  // Two papers on the same board; only B is changed.
+  const B = (await j(await upload(board.id, "Paper B", RECV.id))).document;
+  const C = (await j(await upload(board.id, "Paper C", RECV.id))).document;
+  await put(B.id, [{ stageId: FIN.id, action: "concern", personId: CFO }]);
+
+  r = await call(EA, "POST", `/api/ea-flow/documents/${B.id}/move`, { toStageId: FIN.id });
+  ck(r.status === 200, `B moves to Finance without any signature box (got ${r.status})`);
+  ck(!(await queryOne("SELECT request_id FROM ea_documents WHERE id = ?", [B.id])).request_id, "B raised no signing request");
+  ck(!!(await queryOne("SELECT id FROM ea_cc_notices WHERE document_id = ? AND stage_id = ? AND user_id = ?", [B.id, FIN.id, CFO])), "the CFO is asked for their concern");
+  r = await call(EA, "POST", `/api/ea-flow/documents/${B.id}/move`, { toStageId: LEGAL.id });
+  ck(r.status === 409, `B waits at Finance until the concern is given (got ${r.status})`);
+
+  r = await call(EA, "POST", `/api/ea-flow/documents/${C.id}/move`, { toStageId: FIN.id, boxes: BOX });
+  const cReq = (await queryOne("SELECT request_id FROM ea_documents WHERE id = ?", [C.id])).request_id;
+  ck(r.status === 200 && !!cReq && (await signerOf(cReq)) === CFO, "C, unchanged, still raises a signing request to the CFO");
+
+  // Skip + swap: D skips Legal and has the Deputy sign instead of the CEO.
+  const D = (await j(await upload(board.id, "Paper D", RECV.id))).document;
+  await put(D.id, [{ stageId: FIN.id, action: "skip" }, { stageId: LEGAL.id, action: "skip" }, { stageId: TOP.id, action: "sign", personId: DEP }]);
+  const cD = await cardOf(board.id, D.id);
+  ck(cD.next?.stageId === TOP.id && cD.next?.person?.id === DEP, "next jumps the skipped stages and names the Deputy");
+  r = await call(EA, "POST", `/api/ea-flow/documents/${D.id}/move`, { toStageId: TOP.id, boxes: BOX });
+  const dReq = (await queryOne("SELECT request_id FROM ea_documents WHERE id = ?", [D.id])).request_id;
+  ck(r.status === 200 && (await signerOf(dReq)) === DEP, "the Deputy, not the CEO, is asked to sign");
+  const mv = await queryOne("SELECT skipped_stage_ids FROM ea_movements WHERE document_id = ? AND to_stage_id = ?", [D.id, TOP.id]);
+  ck(JSON.parse(mv.skipped_stage_ids || "[]").sort().join() === [FIN.id, LEGAL.id].sort().join(), "both jumped stages are recorded as skipped");
+  ck(!(await queryOne("SELECT id FROM ea_cc_notices WHERE document_id = ? AND stage_id = ?", [D.id, LEGAL.id])), "nobody at Legal was told");
+
+  // For information to two people other than the stage's usual reader.
+  const F = (await j(await upload(board.id, "Paper F", RECV.id))).document;
+  await put(F.id, [{ stageId: LEGAL.id, action: "inform", peopleIds: [CFO, DEP] }]);
+  await put(F.id, [{ stageId: FIN.id, action: "skip" }]);
+  r = await call(EA, "POST", `/api/ea-flow/documents/${F.id}/move`, { toStageId: LEGAL.id });
+  const told = await query("SELECT user_id FROM ea_cc_notices WHERE document_id = ? AND stage_id = ? ORDER BY user_id", [F.id, LEGAL.id]);
+  ck(r.status === 200 && told.map((x) => x.user_id).sort().join() === [CFO, DEP].sort().join(), "both chosen people are shown it — not the stage's usual CEO");
+  r = await call(EA, "POST", `/api/ea-flow/documents/${F.id}/move`, { toStageId: TOP.id, boxes: BOX });
+  ck(r.status === 200, `information never holds the card (got ${r.status})`);
+
+  // Planning boxes follows the route and never edits the stage.
+  const G = (await j(await upload(board.id, "Paper G", RECV.id))).document;
+  await put(G.id, [{ stageId: LEGAL.id, action: "sign", personId: CFO }]);
+  r = await call(EA, "PUT", `/api/ea-flow/documents/${G.id}/planned-boxes`, { boxesByStage: { [LEGAL.id]: BOX } });
+  ck(r.status === 200, `boxes can be planned for a stage this paper signs at (got ${r.status})`);
+  r = await call(EA, "PUT", `/api/ea-flow/documents/${G.id}/planned-boxes`, { boxesByStage: { [FIN.id]: BOX, [LEGAL.id]: BOX } });
+  ck(r.status === 200, "and for Finance, which signs by default");
+  const legalNow = await queryOne("SELECT stage_kind FROM ea_stages WHERE id = ?", [LEGAL.id]);
+  ck(legalNow.stage_kind === "cc", "Legal is still a CC stage on the board");
+
+  // Approve offers the next stage that is not skipped.
+  const H = (await j(await upload(board.id, "Paper H", RECV.id))).document;
+  await put(H.id, [{ stageId: FIN.id, action: "skip" }]);
+  const ap = await j(await call(EA, "POST", `/api/ea-flow/documents/${H.id}/approve`, {}));
+  ck(ap.nextStage?.id === LEGAL.id, `approving offers Legal, not the skipped Finance (got ${ap.nextStage?.name})`);
   // ---------- Task 5 checks go here ----------
 } finally {
   api?.kill();
