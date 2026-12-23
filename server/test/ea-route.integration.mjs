@@ -191,7 +191,22 @@ try {
   await put(H.id, [{ stageId: FIN.id, action: "skip" }]);
   const ap = await j(await call(EA, "POST", `/api/ea-flow/documents/${H.id}/approve`, {}));
   ck(ap.nextStage?.id === LEGAL.id, `approving offers Legal, not the skipped Finance (got ${ap.nextStage?.name})`);
-  // ---------- Task 5 checks go here ----------
+  // ---------- Task 5: the executive's side ----------
+  // B sits at Finance asking the CFO for concern (Task 4). The board stage is a
+  // SIGNATURE stage, so this only works if the reader reads B's route.
+  const list = (await j(await call(CFO, "GET", "/api/ea-cc"))).documents || [];
+  const item = list.find((x) => x.id === B.id);
+  ck(item?.asks === "review" && !item.signedOffAt, "the CFO's list shows B waiting for their concern");
+  const so = await call(CFO, "POST", `/api/ea-cc/${B.id}/signoff`, {});
+  ck(so.status === 200 && (await j(so)).stamped === false, "the CFO gives concern; nothing is stamped");
+  r = await call(EA, "POST", `/api/ea-flow/documents/${B.id}/move`, { toStageId: LEGAL.id });
+  ck(r.status === 200, `with the concern given, B moves on (got ${r.status})`);
+  // The CFO had several emails in Task 4 (C's signing request, F's information
+  // copy), so look for the one about Paper B. With no SendGrid key the app
+  // still logs every email to the emails table.
+  const mail = await queryOne("SELECT subject FROM emails WHERE to_email = ? AND template = 'ea_cc_notice' AND subject LIKE ? ORDER BY sent_at DESC LIMIT 1",
+    [`${CFO}@rt.test`, "%Paper B%"]);
+  ck(/concern/i.test(mail?.subject || ""), `the email about Paper B asks for their concern (${mail?.subject})`);
 } finally {
   api?.kill();
   await cleanup();

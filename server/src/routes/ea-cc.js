@@ -19,6 +19,7 @@ import { query, queryOne, execute } from "../db.js";
 import { authRequired } from "../auth.js";
 import { deploymentOrg } from "../org.js";
 import { currentBytes } from "./ea-flow.js";
+import { kindForAction, effectiveStage } from "../eaRoute.js";
 
 const router = Router();
 
@@ -41,10 +42,11 @@ router.get("/", async (req, res, next) => {
       // rows — the ask would be recorded, and the reader would never see it.
       `SELECT n.id, n.document_id, n.stage_id, n.notified_at, n.viewed_at, n.source, n.signed_off_at,
               d.title, d.file_name, d.file_type,
-              s.name AS stage_name, s.stage_kind, b.name AS board_name, u.name AS from_name
+              s.name AS stage_name, s.stage_kind, rt.action AS route_action, b.name AS board_name, u.name AS from_name
          FROM ea_cc_notices n
          JOIN ea_documents d ON d.id = n.document_id
          LEFT JOIN ea_stages s ON s.id = n.stage_id
+         LEFT JOIN ea_document_route rt ON rt.document_id = n.document_id AND rt.stage_id = n.stage_id
          JOIN ea_boards    b ON b.id = d.board_id
          JOIN users        u ON u.id = b.owner_id
         WHERE n.user_id = ?
@@ -60,7 +62,8 @@ router.get("/", async (req, res, next) => {
         // What is being asked of them. "cc" is for information and needs
         // nothing; review and a held approval both want an answer, and the
         // card does not move until they give it.
-        asks: r.source === "adhoc" || r.source === "completion" ? "cc" : (r.stage_kind === "review" || r.stage_kind === "approval" ? r.stage_kind : "cc"),
+        asks: r.source === "adhoc" || r.source === "completion" ? "cc"
+          : (() => { const k = r.route_action ? kindForAction(r.route_action) : r.stage_kind; return k === "review" || k === "approval" ? k : "cc"; })(),
         signedOffAt: r.signed_off_at ? Number(r.signed_off_at) : null,
       })),
     });
@@ -75,7 +78,8 @@ router.post("/:id/signoff", async (req, res, next) => {
     const n = await noticeFor(req.user.id, req.params.id);
     if (!n) return res.status(404).end();
 
-    const stage = n.stage_id ? await queryOne("SELECT * FROM ea_stages WHERE id = ?", [n.stage_id]) : null;
+    // As THIS paper's route has it — the board's stage may say otherwise.
+    const stage = n.stage_id ? await effectiveStage(n.document_id, await queryOne("SELECT * FROM ea_stages WHERE id = ?", [n.stage_id])) : null;
     const kind = stage?.stage_kind || "cc";
     if (kind !== "review" && kind !== "approval") {
       return res.status(400).json({ error: "Nothing to sign off here — this was sent for information." });
