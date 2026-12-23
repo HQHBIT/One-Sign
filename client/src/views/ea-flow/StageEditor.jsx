@@ -14,7 +14,7 @@ const KINDS = [
   ["plain", "Nothing — just a step", "A holding place on the board. Nobody is asked for anything."],
   ["signature", "Needs a signature", "Moving a document here sends it to that person to sign, exactly like a normal request. It can move on once they have signed."],
   ["cc", "For information only (CC)", "That person is shown the document and told it is for information. They do not sign, and the card is free to move on straight away."],
-  ["review", "Read and sign off", "That person must open the document and say they have read it. It is recorded against them by name, nothing is drawn on the paper, and the card waits here until they have done it."],
+  ["review", "Concern", "That person must open the document and give their concern — agreement, without a signature. It is recorded against them by name, nothing is drawn on the paper, and the card waits here until they have done it."],
   ["approval", "Marks it approved", "Marks the document Approved and records the moment. Name somebody and the card waits for them to approve; leave it unnamed and arriving here approves it, asking nobody."],
 ];
 
@@ -123,7 +123,7 @@ export function StageEditor({ stage, executives, onSave, onClose }) {
         {["signature", "review", "approval"].includes(kind) && (
           <label className="block">
             <div className="text-[10px] tracking-widest uppercase opacity-50 mb-1">
-              {kind === "signature" ? "Whose signature" : kind === "review" ? "Who reads and signs off" : "Who approves"}
+              {kind === "signature" ? "Whose signature" : kind === "review" ? "Whose concern" : "Who approves"}
             </div>
             <select value={signerId} onChange={(e) => setSignerId(e.target.value)} className="w-full">
               {/* Only an approval may be held by nobody, and saying so in the

@@ -82,7 +82,7 @@ router.post("/:id/signoff", async (req, res, next) => {
     const stage = n.stage_id ? await effectiveStage(n.document_id, await queryOne("SELECT * FROM ea_stages WHERE id = ?", [n.stage_id])) : null;
     const kind = stage?.stage_kind || "cc";
     if (kind !== "review" && kind !== "approval") {
-      return res.status(400).json({ error: "Nothing to sign off here — this was sent for information." });
+      return res.status(400).json({ error: "Nothing is asked of you here — this was sent for information." });
     }
     if (n.signed_off_at) return res.json({ ok: true, signedOffAt: Number(n.signed_off_at) });
 

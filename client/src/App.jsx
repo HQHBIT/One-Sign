@@ -2130,7 +2130,7 @@ function ForInformationList({ items, notify, onChanged, back }) {
     setBusyId(d.id);
     try {
       const r = await api.ccSignOff(d.id);
-      notify(r?.stamped ? "Approved — the document can move on" : "Noted — the document can move on", "success");
+      notify(r?.stamped ? "Approved — the document can move on" : "Concern given — the document can move on", "success");
       await onChanged();
     } catch (e) { notify(e.message || "Could not record that", "error"); }
     finally { setBusyId(null); }
@@ -2169,10 +2169,10 @@ function ForInformationList({ items, notify, onChanged, back }) {
               {d.asks === "review" || d.asks === "approval" ? (
                 d.signedOffAt
                   ? <span className="pill pill-approved shrink-0">
-                      <CheckCircle size={10} /> {d.asks === "approval" ? "Approved" : "Signed off"} {fmt(d.signedOffAt)}
+                      <CheckCircle size={10} /> {d.asks === "approval" ? "Approved" : "Concern given"} {fmt(d.signedOffAt)}
                     </span>
                   : <button className="btn-primary text-xs shrink-0" disabled={busyId === d.id} onClick={() => signOff(d)}>
-                      <CheckCircle size={13} /> {d.asks === "approval" ? "Approve" : "I have read this"}
+                      <CheckCircle size={13} /> {d.asks === "approval" ? "Approve" : "Give concern"}
                     </button>
               ) : (!d.viewedAt && (
                 <button className="btn-ghost text-xs shrink-0" disabled={busyId === d.id} onClick={() => markSeen(d)}>Mark as read</button>

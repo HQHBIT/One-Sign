@@ -682,7 +682,7 @@ async function signatureSettings(req, body, current = null) {
   const signerId = body.signerId === undefined ? current?.signer_id : (body.signerId || null);
   if (!signerId) {
     return kind === "review"
-      ? "Choose who should read and sign off at this stage"
+      ? "Choose whose concern is needed at this stage"
       : "Choose whose signature this stage needs";
   }
   // The stage's existing signer may stay; a new one must be an executive.
