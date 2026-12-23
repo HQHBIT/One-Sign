@@ -129,8 +129,8 @@ export function Board({ board, executives, notify, onBoardChanged, layout = "til
       setPlacing(null);
       const action = r ? r.action : null;
       notify(
-        signs ? `Sent to ${target.signer?.name} to sign`
-          : action === "concern" ? `${target.signer?.name} has been asked for their concern`
+        signs ? `Sent to ${target.signer?.name || "the signatory"} to sign`
+          : action === "concern" ? `${target.signer?.name || "The reviewer"} has been asked for their concern`
             : (action ? action === "inform" : stage.kind === "cc") ? `${ccNames(target)} ${(target.ccPeople?.length ?? 1) > 1 ? "have" : "has"} been told to read ${doc.title}`
               : `${doc.title} moved to ${stage.name}`,
         "success");
@@ -635,7 +635,7 @@ function Card({ doc, stage, stages, tick, onMove, onOpen, onDownload, onRemove, 
       {(doc.notSent || status === "rejected") && (
         <button className="btn-gold text-xs w-full justify-center" onClick={() => onSend(doc)}
           title="Put it in their queue and email them, exactly like a normal request">
-          <Send size={12} /> {status === "rejected" ? "Send again to" : "Send to"} {hereRoute?.person?.name || stage.signer?.name || "the signatory"}
+          <Send size={12} /> {status === "rejected" ? "Send again to" : "Send to"} {(hereRoute ? hereRoute.person?.name : stage.signer?.name) || "the signatory"}
         </button>
       )}
       {/* Wraps onto a second line in a narrow tile instead of spilling out of
@@ -684,15 +684,18 @@ function Card({ doc, stage, stages, tick, onMove, onOpen, onDownload, onRemove, 
                 <ArrowRight size={13} className="opacity-70" /> <span className="flex-1 truncate">Next: {nextUp.stageName}</span>
               </button>
             )}
-            {stages.filter((s) => s.id !== doc.stageId).map((s, i) => (
+            {stages.filter((s) => s.id !== doc.stageId).map((s) => {
+              const r = routeFor(doc, s.id);
+              return (
               <button key={s.id} className="w-full text-left px-3 py-2 flex items-center gap-2 hover:bg-black/5" onClick={() => { setMenu(false); onMove(doc, s); }}>
                 <span className="w-2 h-2 rounded-full" style={{ backgroundColor: stageColour(stages.indexOf(s)) }} />
                 <span className="flex-1 truncate">{s.name}</span>
-                {routeFor(doc, s.id)?.action === "skip"
+                {r?.action === "skip"
                   ? <span className="text-[10px] opacity-50">skipped</span>
-                  : (routeFor(doc, s.id) ? routeFor(doc, s.id).action === "sign" : s.requiresSignature) && <PenLine size={11} className="opacity-50" />}
+                  : (r ? r.action === "sign" : s.requiresSignature) && <PenLine size={11} className="opacity-50" />}
               </button>
-            ))}
+              );
+            })}
             {/* A stamp is a record, and a record that cannot be corrected is a
                 worse record. Kept out of the main row so it is not one click
                 away from the Approve button it undoes. */}

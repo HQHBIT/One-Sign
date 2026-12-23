@@ -84,7 +84,7 @@ export function PlanSignatures({ doc, stages, executives, onSaved, onStagesChang
   // What a stage asks for, for THIS paper only (owner, 2026-12-22) — saved to
   // the document's route; the board's stage is never changed from here.
   const setAsk = async (stage, kind, extra) => {
-    if (savingStage) return;
+    if (busy || savingStage) return;
     if (isLocked(stage)) {
       setErr(`The card is at or past "${stage.name}" — move it back to change this stage`);
       return;
@@ -169,7 +169,7 @@ export function PlanSignatures({ doc, stages, executives, onSaved, onStagesChang
       : (() => { const next = ordered.slice(hereIdx + 1).find((s) => kindOf(s) === "signature" && s.signer); return next ? { moveTo: next, stage: next } : null; })();
 
   const save = async (andSend) => {
-    if (busy) return;
+    if (busy || savingStage) return;
     setBusy(true); setErr(null);
     try {
       const r = await api.eaPlanBoxes(doc.id, byStage);
@@ -209,7 +209,10 @@ export function PlanSignatures({ doc, stages, executives, onSaved, onStagesChang
                 <div className="flex items-center gap-2 px-3 py-2 flex-wrap">
                   <span className="w-2.5 h-2.5 rounded-full shrink-0" style={{ backgroundColor: stageColour(i) }} />
                   <span className="text-sm truncate flex-1 min-w-[6rem]">{s.name}</span>
-                  <div className="grid grid-cols-3 w-full rounded-lg overflow-hidden" style={{ border: "1px solid var(--c-ink-10)" }}>
+                  {locked && (
+                    <span className="text-[10px] opacity-60 shrink-0">{s.routeState === "current" ? "Card is here" : "Passed"}</span>
+                  )}
+                  <div role="group" aria-label={`What ${s.name} asks for`} className="grid grid-cols-3 w-full rounded-lg overflow-hidden" style={{ border: "1px solid var(--c-ink-10)" }}>
                     {ASKS.map(([value, label, Icon]) => {
                       // Nobody to name means nothing to ask: offering it would
                       // only produce a refusal on save. Approving names nobody,
@@ -217,7 +220,7 @@ export function PlanSignatures({ doc, stages, executives, onSaved, onStagesChang
                       const blocked = ["signature", "review", "cc"].includes(value) && executives.length === 0;
                       const on = kind === value;
                       return (
-                        <button key={value} disabled={saving || blocked || locked}
+                        <button key={value} disabled={saving || blocked || locked} aria-pressed={on}
                           title={locked ? "The card is at or past this stage — move it back to change it"
                             : blocked ? "No active Executive to name" : undefined}
                           onClick={() => (on ? value === "cc" && setOpenCc(openCc === s.id ? null : s.id) : setAsk(s, value))}
@@ -336,14 +339,14 @@ export function PlanSignatures({ doc, stages, executives, onSaved, onStagesChang
             <button className="btn-ghost" onClick={onClose}>Close</button>
             {sendTarget ? (
               <>
-                <button className="btn-ghost" disabled={busy} onClick={() => save(false)}>Save only</button>
-                <button className="btn-gold" disabled={busy} onClick={() => save(true)}
+                <button className="btn-ghost" disabled={busy || !!savingStage} onClick={() => save(false)}>Save only</button>
+                <button className="btn-gold" disabled={busy || !!savingStage} onClick={() => save(true)}
                   title={`Puts it in ${sendTarget.stage.signer?.name}'s queue and emails them`}>
                   <Send size={14} /> {busy ? "Sending…" : `Save and send to ${sendTarget.stage.signer?.name}`}
                 </button>
               </>
             ) : (
-              <button className="btn-gold" disabled={busy || !signatureStages.length} onClick={() => save(false)}>
+              <button className="btn-gold" disabled={busy || !!savingStage || !signatureStages.length} onClick={() => save(false)}>
                 <PenLine size={14} /> {busy ? "Saving…" : "Save the layout"}
               </button>
             )}

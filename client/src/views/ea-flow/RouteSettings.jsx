@@ -1,6 +1,7 @@
-import { useState } from "react";
+import { useRef, useState } from "react";
 import { Lock, MapPin, RotateCcw, ChevronDown } from "lucide-react";
 import { api } from "../../api.js";
+import { useConfirmation } from "../../lib/useConfirm.jsx";
 import { ModalShell } from "../../components/ModalShell.jsx";
 import { withCurrent } from "./time.js";
 import { ACTIONS_OFFERED, ACTION_LABEL, needsPerson, takesPerson, routeSentence } from "./route.js";
@@ -17,6 +18,11 @@ export function RouteSettings({ doc, executives, onSaved, onClose }) {
   const [openPeople, setOpenPeople] = useState(null);
   const [busy, setBusy] = useState(false);
   const [err, setErr] = useState(null);
+  const confirm = useConfirmation();
+  // Escape reaches this dialog and the confirmation on top of it: while the
+  // question is open it must only answer the question, not discard the edits.
+  const asking = useRef(false);
+  const close = () => { if (!asking.current) onClose(); };
 
   const known = [...executives, ...(doc.route || []).flatMap((r) => [r.person, ...(r.people || [])]).filter(Boolean)];
   const nameOf = (id) => known.find((x) => x.id === id)?.name || "";
@@ -59,14 +65,17 @@ export function RouteSettings({ doc, executives, onSaved, onClose }) {
     } catch (e) { setErr(e.message || "Could not save the route"); setBusy(false); }
   };
   const reset = async () => {
-    if (!window.confirm("Put every stage back to the board's settings for this document?")) return;
+    asking.current = true;
+    const ok = await confirm({ title: "Reset to board defaults?", message: "Put every stage back to the board's settings for this document?", confirmLabel: "Reset" });
+    asking.current = false;
+    if (!ok) return;
     setBusy(true); setErr(null);
     try { onSaved(await api.eaResetRoute(doc.id), "Back to the board's settings"); }
     catch (e) { setErr(e.message || "Could not reset the route"); setBusy(false); }
   };
 
   return (
-    <ModalShell title="Route for this document" subtitle={`${doc.title} · changes apply to this document only`} size="xl" onClose={onClose}>
+    <ModalShell title="Route for this document" subtitle={`${doc.title} · changes apply to this document only`} size="xl" onClose={close}>
       <div className="space-y-3">
         <div className="rounded-lg overflow-hidden" style={{ border: "1px solid var(--c-ink-10)" }}>
           {rows.map((r) => {
