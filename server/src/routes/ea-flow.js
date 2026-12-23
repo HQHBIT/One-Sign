@@ -958,6 +958,9 @@ router.delete("/documents/:id", async (req, res, next) => {
 // card is created at one instant and its first movement written at the next,
 // the two disagree by however long the insert took. The upload route passes
 // the timestamp it already used, which keeps them identical.
+// Where to fix a stage that can no longer ask anybody.
+const fixHint = (s) => (s?.route_changed ? "edit the route for this document" : "edit the stage");
+
 // Asks a signature stage's signatory to sign this card: raises the ordinary
 // direct request (which is what puts it in their queue and emails them).
 // Returns { raised } or { status, error }. Shared by entering a stage and by
@@ -974,7 +977,7 @@ async function raiseSignature({ doc, to, boxes, actor }) {
   // A stage already set up keeps its signer, even one chosen before the
   // signatory list was narrowed to Executive Management.
   const signer = to.signer_id && await stillSignable(to.signer_id);
-  if (!signer) return { status: 400, error: "This stage's signatory is no longer available — edit the stage" };
+  if (!signer) return { status: 400, error: `This stage's signatory is no longer available — ${fixHint(to)}` };
   const { bytes } = await currentBytes(doc);
   const ext = doc.file_type === "pdf" ? "pdf" : "xlsx";
   try {
@@ -1017,7 +1020,7 @@ async function enterStage({ doc, from, to, boxes, actor, at }) {
     // the assistant should know the stage no longer does anything.
     // This paper's own readers when its route names them; else the stage's.
     const people = to.route_people ? await routePeople(to.route_people) : await ccRecipients(to.id);
-    if (!people.length) return { status: 400, error: "Nobody on this stage can be shown the document any more — edit the stage" };
+    if (!people.length) return { status: 400, error: `Nobody on this stage can be shown the document any more — ${fixHint(to)}` };
     for (const person of people) await noticeCc({ doc, stage: to, person, at: now, notify: notifiesHolder(to) });
   }
 
@@ -1028,7 +1031,7 @@ async function enterStage({ doc, from, to, boxes, actor, at }) {
     const holderId = holderOf(to);
     const person = holderId ? await queryOne("SELECT id, name, email FROM users WHERE id = ? AND active = 1", [holderId]) : null;
     if (!person) {
-      return { status: 400, error: "The person this stage names is no longer active — edit the stage" };
+      return { status: 400, error: `The person this stage names is no longer active — ${fixHint(to)}` };
     }
     await noticeCc({ doc, stage: to, person, at: now, notify: notifiesHolder(to), asks: isReview(to) ? "concern" : "approve" });
   }
@@ -1141,7 +1144,15 @@ router.put("/documents/:id/route", async (req, res, next) => {
     }
 
     const at = Date.now();
+    const planned = plannedBoxesFor(d);
     for (const { s, choice, isDefault } of writes) {
+      // Boxes planned for a stage that no longer signs would still be counted,
+      // and would make the next save of the whole plan be refused.
+      if (choice.action !== "sign" && planned[s.id]) {
+        delete planned[s.id];
+        await execute("UPDATE ea_documents SET planned_boxes_json = ? WHERE id = ?",
+          [Object.keys(planned).length ? JSON.stringify(planned) : null, d.id]);
+      }
       if (isDefault) {
         await execute("DELETE FROM ea_document_route WHERE document_id = ? AND stage_id = ?", [d.id, s.id]);
       } else {
@@ -1392,12 +1403,16 @@ router.post("/documents/:id/approve", async (req, res, next) => {
     const rows = await routeRows(d.id);
     const next = stages.find((s) => Number(s.position) > Number(stage.position) && rows[s.id]?.action !== "skip") || null;
     const rq = await requestFor(d);
-    const held = needsSignature(applyRoute(stage, rows[stage.id])) && isWaiting(rq);
+    const here = applyRoute(stage, rows[stage.id]);
+    let heldBy = needsSignature(here) && isWaiting(rq) ? (rq.signerName || "the signatory") : null;
+    if (!heldBy && waitsForHolder(here) && !(await holderSignedOff(d, here))) {
+      heldBy = (await queryOne("SELECT name FROM users WHERE id = ?", [holderOf(here)]))?.name || "the person named here";
+    }
     res.json({
       document: await docOut(await queryOne("SELECT * FROM ea_documents WHERE id = ?", [d.id])),
       approvedAt: at,
       nextStage: next ? { id: next.id, name: next.name, kind: kindOf(applyRoute(next, rows[next.id])) } : null,
-      heldBy: held ? (rq.signerName || "the signatory") : null,
+      heldBy,
     });
   } catch (e) { next(e); }
 });

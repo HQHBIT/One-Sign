@@ -128,10 +128,15 @@ try {
   const reset = await j(await call(EA, "DELETE", `/api/ea-flow/documents/${A.id}/route`));
   ck(reset.document?.route?.every((x) => !x.changed), "reset returns every stage ahead to the board's setting");
   // ---------- Task 4: the route is what happens ----------
+  // A refused setup would leave the checks after it proving nothing.
+  const setUp = async (docId, stages) => {
+    const res = await put(docId, stages);
+    ck(res.status === 200, `route set up: ${stages.map((x) => x.action).join(", ")} (got ${res.status})`);
+  };
   // Two papers on the same board; only B is changed.
   const B = (await j(await upload(board.id, "Paper B", RECV.id))).document;
   const C = (await j(await upload(board.id, "Paper C", RECV.id))).document;
-  await put(B.id, [{ stageId: FIN.id, action: "concern", personId: CFO }]);
+  await setUp(B.id, [{ stageId: FIN.id, action: "concern", personId: CFO }]);
 
   r = await call(EA, "POST", `/api/ea-flow/documents/${B.id}/move`, { toStageId: FIN.id });
   ck(r.status === 200, `B moves to Finance without any signature box (got ${r.status})`);
@@ -146,7 +151,7 @@ try {
 
   // Skip + swap: D skips Legal and has the Deputy sign instead of the CEO.
   const D = (await j(await upload(board.id, "Paper D", RECV.id))).document;
-  await put(D.id, [{ stageId: FIN.id, action: "skip" }, { stageId: LEGAL.id, action: "skip" }, { stageId: TOP.id, action: "sign", personId: DEP }]);
+  await setUp(D.id, [{ stageId: FIN.id, action: "skip" }, { stageId: LEGAL.id, action: "skip" }, { stageId: TOP.id, action: "sign", personId: DEP }]);
   const cD = await cardOf(board.id, D.id);
   ck(cD.next?.stageId === TOP.id && cD.next?.person?.id === DEP, "next jumps the skipped stages and names the Deputy");
   r = await call(EA, "POST", `/api/ea-flow/documents/${D.id}/move`, { toStageId: TOP.id, boxes: BOX });
@@ -158,8 +163,8 @@ try {
 
   // For information to two people other than the stage's usual reader.
   const F = (await j(await upload(board.id, "Paper F", RECV.id))).document;
-  await put(F.id, [{ stageId: LEGAL.id, action: "inform", peopleIds: [CFO, DEP] }]);
-  await put(F.id, [{ stageId: FIN.id, action: "skip" }]);
+  await setUp(F.id, [{ stageId: LEGAL.id, action: "inform", peopleIds: [CFO, DEP] }]);
+  await setUp(F.id, [{ stageId: FIN.id, action: "skip" }]);
   r = await call(EA, "POST", `/api/ea-flow/documents/${F.id}/move`, { toStageId: LEGAL.id });
   const told = await query("SELECT user_id FROM ea_cc_notices WHERE document_id = ? AND stage_id = ? ORDER BY user_id", [F.id, LEGAL.id]);
   ck(r.status === 200 && told.map((x) => x.user_id).sort().join() === [CFO, DEP].sort().join(), "both chosen people are shown it — not the stage's usual CEO");
@@ -168,7 +173,7 @@ try {
 
   // A reminder reaches the readers a route named, on a stage that is not CC on the board.
   const M = (await j(await upload(board.id, "Paper M", RECV.id))).document;
-  await put(M.id, [{ stageId: FIN.id, action: "inform", peopleIds: [DEP] }]);
+  await setUp(M.id, [{ stageId: FIN.id, action: "inform", peopleIds: [DEP] }]);
   await call(EA, "POST", `/api/ea-flow/documents/${M.id}/move`, { toStageId: FIN.id });
   r = await call(EA, "POST", `/api/ea-flow/documents/${M.id}/cc-remind`);
   b = await j(r);
@@ -178,7 +183,7 @@ try {
 
   // Planning boxes follows the route and never edits the stage.
   const G = (await j(await upload(board.id, "Paper G", RECV.id))).document;
-  await put(G.id, [{ stageId: LEGAL.id, action: "sign", personId: CFO }]);
+  await setUp(G.id, [{ stageId: LEGAL.id, action: "sign", personId: CFO }]);
   r = await call(EA, "PUT", `/api/ea-flow/documents/${G.id}/planned-boxes`, { boxesByStage: { [LEGAL.id]: BOX } });
   ck(r.status === 200, `boxes can be planned for a stage this paper signs at (got ${r.status})`);
   r = await call(EA, "PUT", `/api/ea-flow/documents/${G.id}/planned-boxes`, { boxesByStage: { [FIN.id]: BOX, [LEGAL.id]: BOX } });
@@ -188,9 +193,41 @@ try {
 
   // Approve offers the next stage that is not skipped.
   const H = (await j(await upload(board.id, "Paper H", RECV.id))).document;
-  await put(H.id, [{ stageId: FIN.id, action: "skip" }]);
+  await setUp(H.id, [{ stageId: FIN.id, action: "skip" }]);
   const ap = await j(await call(EA, "POST", `/api/ea-flow/documents/${H.id}/approve`, {}));
   ck(ap.nextStage?.id === LEGAL.id, `approving offers Legal, not the skipped Finance (got ${ap.nextStage?.name})`);
+
+  // The swapped person, not the stage's usual one, is who the card waits for.
+  const N = (await j(await upload(board.id, "Paper N", RECV.id))).document;
+  await setUp(N.id, [{ stageId: FIN.id, action: "concern", personId: DEP }]);
+  r = await call(EA, "POST", `/api/ea-flow/documents/${N.id}/move`, { toStageId: FIN.id });
+  const asked = await query("SELECT user_id FROM ea_cc_notices WHERE document_id = ? AND stage_id = ?", [N.id, FIN.id]);
+  ck(r.status === 200 && asked.map((x) => x.user_id).join() === DEP, "the Deputy is asked for concern, not the CFO");
+  r = await call(EA, "POST", `/api/ea-flow/documents/${N.id}/move`, { toStageId: LEGAL.id });
+  ck(r.status === 409, `N waits for the Deputy (got ${r.status})`);
+  const apN = await j(await call(EA, "POST", `/api/ea-flow/documents/${N.id}/approve`, {}));
+  ck(apN.heldBy === "Route Deputy", `approving says who still holds the card (got ${apN.heldBy})`);
+  r = await call(DEP, "POST", `/api/ea-cc/${N.id}/signoff`, {});
+  ck(r.status === 200, `the Deputy gives concern (got ${r.status})`);
+  r = await call(EA, "POST", `/api/ea-flow/documents/${N.id}/move`, { toStageId: LEGAL.id });
+  ck(r.status === 200, `then N moves on (got ${r.status})`);
+
+  // Dragged ONTO a skipped stage: it asks nobody and holds nothing.
+  const Q = (await j(await upload(board.id, "Paper Q", RECV.id))).document;
+  await setUp(Q.id, [{ stageId: LEGAL.id, action: "skip" }]);
+  r = await call(EA, "POST", `/api/ea-flow/documents/${Q.id}/move`, { toStageId: LEGAL.id });
+  ck(r.status === 200, `a card can be put on a skipped stage (got ${r.status})`);
+  ck(!(await queryOne("SELECT id FROM ea_cc_notices WHERE document_id = ? AND stage_id = ?", [Q.id, LEGAL.id])), "…and nobody there is told");
+  r = await call(EA, "POST", `/api/ea-flow/documents/${Q.id}/move`, { toStageId: TOP.id, boxes: BOX });
+  ck(r.status === 200, `…and it is not held there (got ${r.status})`);
+
+  // A stage that stops signing loses the boxes planned for it.
+  const S = (await j(await upload(board.id, "Paper S", RECV.id))).document;
+  r = await call(EA, "PUT", `/api/ea-flow/documents/${S.id}/planned-boxes`, { boxesByStage: { [FIN.id]: BOX, [TOP.id]: BOX } });
+  ck(r.status === 200, `S has boxes planned at two stages (got ${r.status})`);
+  await setUp(S.id, [{ stageId: FIN.id, action: "concern", personId: CFO }]);
+  const left = JSON.parse((await queryOne("SELECT planned_boxes_json j FROM ea_documents WHERE id = ?", [S.id])).j || "{}");
+  ck(Object.keys(left).join() === TOP.id, "only the stage that still signs keeps its boxes");
   // ---------- Task 5: the executive's side ----------
   // B sits at Finance asking the CFO for concern (Task 4). The board stage is a
   // SIGNATURE stage, so this only works if the reader reads B's route.
