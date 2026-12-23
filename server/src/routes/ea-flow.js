@@ -58,6 +58,16 @@ function plannedBoxesFor(doc) {
 // One box is only a box if it carries four numbers. Checked on the way IN, so a
 // plan can never be stored in a shape that would fail days later, at the moment
 // the card finally reaches the stage.
+// Forget the boxes planned for stages that no longer sign: they would still be
+// counted, and would make the next save of the whole plan be refused.
+async function dropPlannedBoxes(doc, stageIds) {
+  const planned = plannedBoxesFor(doc);
+  const stale = stageIds.filter((id) => planned[id]);
+  if (!stale.length) return;
+  for (const id of stale) delete planned[id];
+  await execute("UPDATE ea_documents SET planned_boxes_json = ? WHERE id = ?",
+    [Object.keys(planned).length ? JSON.stringify(planned) : null, doc.id]);
+}
 const validBox = (b) => ["x", "y", "w", "h"].every((k) => typeof b?.[k] === "number");
 
 // The feature exists on HQHB deployments only. Checked before authentication
@@ -1144,15 +1154,7 @@ router.put("/documents/:id/route", async (req, res, next) => {
     }
 
     const at = Date.now();
-    const planned = plannedBoxesFor(d);
     for (const { s, choice, isDefault } of writes) {
-      // Boxes planned for a stage that no longer signs would still be counted,
-      // and would make the next save of the whole plan be refused.
-      if (choice.action !== "sign" && planned[s.id]) {
-        delete planned[s.id];
-        await execute("UPDATE ea_documents SET planned_boxes_json = ? WHERE id = ?",
-          [Object.keys(planned).length ? JSON.stringify(planned) : null, d.id]);
-      }
       if (isDefault) {
         await execute("DELETE FROM ea_document_route WHERE document_id = ? AND stage_id = ?", [d.id, s.id]);
       } else {
@@ -1164,6 +1166,7 @@ router.put("/documents/:id/route", async (req, res, next) => {
           [d.id, s.id, choice.action, choice.personId, choice.action === "inform" ? JSON.stringify(choice.peopleIds) : null, at, req.user.id]);
       }
     }
+    await dropPlannedBoxes(d, writes.filter((w) => w.choice.action !== "sign").map((w) => w.s.id));
     res.json({ document: await docOut(await queryOne("SELECT * FROM ea_documents WHERE id = ?", [d.id])) });
   } catch (e) { next(e); }
 });
@@ -1178,6 +1181,10 @@ router.delete("/documents/:id/route", async (req, res, next) => {
     await execute(
       `DELETE r FROM ea_document_route r JOIN ea_stages s ON s.id = r.stage_id
         WHERE r.document_id = ? AND s.position > ?`, [d.id, here ? Number(here.position) : -1]);
+    // Ahead of the card, each stage is now the board's own again.
+    const herePos = here ? Number(here.position) : -1;
+    await dropPlannedBoxes(d, (await boardStages(d.board_id))
+      .filter((s) => Number(s.position) > herePos && !needsSignature(s)).map((s) => s.id));
     res.json({ document: await docOut(await queryOne("SELECT * FROM ea_documents WHERE id = ?", [d.id])) });
   } catch (e) { next(e); }
 });

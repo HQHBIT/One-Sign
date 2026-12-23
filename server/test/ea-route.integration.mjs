@@ -228,6 +228,15 @@ try {
   await setUp(S.id, [{ stageId: FIN.id, action: "concern", personId: CFO }]);
   const left = JSON.parse((await queryOne("SELECT planned_boxes_json j FROM ea_documents WHERE id = ?", [S.id])).j || "{}");
   ck(Object.keys(left).join() === TOP.id, "only the stage that still signs keeps its boxes");
+  // Reset puts a stage back to the board's setting, and its boxes follow.
+  const R = (await j(await upload(board.id, "Paper R", RECV.id))).document;
+  await setUp(R.id, [{ stageId: LEGAL.id, action: "sign", personId: CFO }]);
+  r = await call(EA, "PUT", `/api/ea-flow/documents/${R.id}/planned-boxes`, { boxesByStage: { [LEGAL.id]: BOX, [TOP.id]: BOX } });
+  ck(r.status === 200, `R has boxes planned at a routed and a default signing stage (got ${r.status})`);
+  r = await call(EA, "DELETE", `/api/ea-flow/documents/${R.id}/route`);
+  const kept = JSON.parse((await queryOne("SELECT planned_boxes_json j FROM ea_documents WHERE id = ?", [R.id])).j || "{}");
+  ck(r.status === 200 && Object.keys(kept).join() === TOP.id, "reset drops the CC stage's boxes and keeps the signing stage's");
+
   // ---------- Task 5: the executive's side ----------
   // B sits at Finance asking the CFO for concern (Task 4). The board stage is a
   // SIGNATURE stage, so this only works if the reader reads B's route.
