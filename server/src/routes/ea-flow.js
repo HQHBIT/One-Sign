@@ -28,6 +28,7 @@ import { raiseDirectRequest, DirectRequestError } from "./requests.js";
 import { UPLOAD_CEILING_BYTES, uploadSizeError } from "../uploadLimits.js";
 import { sendEmail } from "../email.js";
 import { MAX_ATTACH_BYTES } from "../workflowComplete.js";
+import { ROUTE_ACTIONS, applyRoute, routeRows, defaultAction, parsePeople } from "../eaRoute.js";
 
 const router = Router();
 const upload = multer({ storage: multer.memoryStorage(), limits: { fileSize: UPLOAD_CEILING_BYTES } });
@@ -249,9 +250,60 @@ async function holderSignedOff(doc, stage) {
   return !!n?.signed_off_at;
 }
 
+// ---------- a route for each document ----------
+// The people a document's own route shows something to, still active.
+const routePeople = (ids) => (ids.length
+  ? query(`SELECT id, name, role FROM users WHERE active = 1 AND id IN (${ids.map(() => "?").join(",")}) ORDER BY name`, ids)
+  : Promise.resolve([]));
+
+// What a stage does when nobody has changed it for this document.
+async function stageDefaults(s) {
+  const action = defaultAction(s);
+  return {
+    action,
+    personId: ["sign", "concern", "approve"].includes(action) ? (holderOf(s) || null) : null,
+    peopleIds: action === "inform" ? (await ccRecipients(s.id)).map((u) => u.id) : [],
+  };
+}
+const choiceOfRow = (row) => ({ action: row.action, personId: row.person_id || null, peopleIds: parsePeople(row.people_json) });
+const sameChoice = (a, b) => a.action === b.action && (a.personId || null) === (b.personId || null)
+  && [...a.peopleIds].sort().join() === [...b.peopleIds].sort().join();
+
+// Every stage, in order, as this document will meet it. `state` says whether
+// the assistant may still change it: only stages AHEAD of the card can be —
+// arriving at a stage is the moment its person is asked.
+async function routeOut(d, stages, rows) {
+  const here = stages.find((s) => s.id === d.stage_id);
+  const herePos = here ? Number(here.position) : -1;
+  const out = [];
+  for (const s of stages) {
+    const row = rows[s.id] || null;
+    const choice = row ? choiceOfRow(row) : await stageDefaults(s);
+    const person = choice.personId ? await queryOne("SELECT id, name FROM users WHERE id = ?", [choice.personId]) : null;
+    const people = choice.action === "inform" ? await routePeople(choice.peopleIds) : [];
+    const pos = Number(s.position);
+    out.push({
+      stageId: s.id, stageName: s.name, position: pos,
+      action: choice.action, defaultAction: defaultAction(s), changed: !!row,
+      person: person ? { id: person.id, name: person.name } : null,
+      people: people.map((u) => ({ id: u.id, name: u.name })),
+      state: s.id === d.stage_id ? "current" : pos < herePos ? "passed" : "ahead",
+    });
+  }
+  return out;
+}
+
 async function docOut(d, stageById) {
   const rq = await requestFor(d);
-  const stage = stageById?.[d.stage_id] || await queryOne("SELECT * FROM ea_stages WHERE id = ?", [d.stage_id]);
+  const rows = await routeRows(d.id);
+  const stages = stageById
+    ? Object.values(stageById).sort((a, b) => Number(a.position) - Number(b.position))
+    : await boardStages(d.board_id);
+  const raw = stageById?.[d.stage_id] || stages.find((s) => s.id === d.stage_id)
+    || await queryOne("SELECT * FROM ea_stages WHERE id = ?", [d.stage_id]);
+  // The stage as THIS paper meets it — its route may differ from the board's.
+  const stage = applyRoute(raw, rows[raw?.id]);
+  const route = await routeOut(d, stages, rows);
   const by = await queryOne("SELECT name FROM users WHERE id = ?", [d.created_by]);
   // Has THIS visit to a signature stage asked anybody yet? The card's request
   // may belong to an earlier stage — or the stage may only have been set to
@@ -288,6 +340,9 @@ async function docOut(d, stageById) {
     // stages after it can see it happened, and when.
     approvals: approvals,
     approvedHere: approvals.some((a) => a.stageId === d.stage_id),
+    // Who does what at each stage for this paper, and what happens next.
+    route,
+    next: route.find((r) => r.state === "ahead" && r.action !== "skip") || null,
   };
 }
 
@@ -1015,6 +1070,16 @@ async function enterStage({ doc, from, to, boxes, actor, at }) {
   if (notifiesManagement(to)) await noticeManagement({ doc, stage: to, at: now });
   return null;
 }
+
+// ---------- a route for each document ----------
+// GET: every stage as this paper will meet it.
+router.get("/documents/:id/route", async (req, res, next) => {
+  try {
+    const d = await myDoc(req.user.id, req.params.id);
+    if (!d) return res.status(404).json({ error: "Not found" });
+    res.json({ route: await routeOut(d, await boardStages(d.board_id), await routeRows(d.id)) });
+  } catch (e) { next(e); }
+});
 
 // ---------- lay out every signature box up front ----------
 // A paper that three people must sign has three boxes to place. Asked for one
