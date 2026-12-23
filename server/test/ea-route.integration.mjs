@@ -115,6 +115,15 @@ try {
   r = await put(A.id, [{ stageId: TOP.id, action: "sign", personId: DEP }]);
   ck(r.status === 200 && step((await j(r)).document.route, TOP.id).person?.id === DEP, "the person can be swapped for another Executive");
 
+  r = await put(A.id, [{ stageId: LEGAL.id, action: "inform", peopleIds: [""] }]);
+  ck(r.status === 400, `blank people ids do not count as a person (got ${r.status})`);
+  r = await put(A.id, [{ stageId: TOP.id, action: "sign", personId: DEP }, { stageId: TOP.id, action: "skip" }]);
+  ck(r.status === 400, `the same stage twice in one request is refused (got ${r.status})`);
+  const D = (await j(await upload(board.id, "Paper D", RECV.id))).document;
+  const moved = await call(EA, "POST", `/api/ea-flow/documents/${D.id}/move`, { toStageId: FIN.id, boxes: BOX });
+  r = await put(D.id, [{ stageId: RECV.id, action: "skip" }]);
+  ck(moved.status === 200 && r.status === 409, `a passed stage is locked (move ${moved.status}, put ${r.status})`);
+
   const reset = await j(await call(EA, "DELETE", `/api/ea-flow/documents/${A.id}/route`));
   ck(reset.document?.route?.every((x) => !x.changed), "reset returns every stage ahead to the board's setting");
   // ---------- Task 4 checks go here ----------

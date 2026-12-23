@@ -1093,20 +1093,25 @@ router.put("/documents/:id/route", async (req, res, next) => {
     const stages = await boardStages(d.board_id);
     const here = stages.find((s) => s.id === d.stage_id);
     const herePos = here ? Number(here.position) : -1;
+    if (list.length > stages.length) return res.status(400).json({ error: "Too many stages in one request" });
     const rows = await routeRows(d.id);
 
     const writes = [];
+    const seen = new Set();
     for (const item of list) {
       const s = stages.find((x) => x.id === String(item?.stageId || ""));
       if (!s) return res.status(400).json({ error: "Choose a stage on this board" });
+      if (seen.has(s.id)) return res.status(400).json({ error: `"${s.name}" is listed twice` });
+      seen.add(s.id);
       const action = String(item?.action || "");
       if (!ROUTE_ACTIONS.includes(action)) return res.status(400).json({ error: `Choose what happens at "${s.name}"` });
       const wantsPerson = ["sign", "concern", "approve"].includes(action);
-      const choice = {
-        action,
-        personId: wantsPerson && item?.personId ? String(item.personId) : null,
-        peopleIds: action === "inform" && Array.isArray(item?.peopleIds) ? [...new Set(item.peopleIds.map(String))] : [],
-      };
+      // Blank or non-string ids name nobody, so they never count as a choice.
+      const personId = typeof item?.personId === "string" ? item.personId.trim() : "";
+      const peopleIds = action === "inform" && Array.isArray(item?.peopleIds)
+        ? [...new Set(item.peopleIds.filter((x) => typeof x === "string" && x.trim()).map((x) => x.trim()))] : [];
+      if (peopleIds.length > 50) return res.status(400).json({ error: `Choose at most 50 people at "${s.name}"` });
+      const choice = { action, personId: wantsPerson && personId ? personId : null, peopleIds };
       const defaults = await stageDefaults(s);
       const current = rows[s.id] ? choiceOfRow(rows[s.id]) : defaults;
       if (sameChoice(choice, current)) continue;
