@@ -110,6 +110,11 @@ try {
   r = await put(A.id, [{ stageId: RECV.id, action: "skip" }]);
   ck(r.status === 409, `the stage the card is on is locked (got ${r.status})`);
 
+  r = await put(A.id, [{ stageId: TOP.id, action: "skip" }]);
+  b = await j(r);
+  ck(r.status === 400 && b.error === `"CEO" is the last stage — a document must finish there, so it cannot be skipped`,
+    `the last stage cannot be skipped (got ${r.status})`);
+
   r = await put(A.id, [{ stageId: TOP.id, action: "sign", personId: CEO }]);
   ck(r.status === 200 && !(await queryOne("SELECT 1 x FROM ea_document_route WHERE document_id = ? AND stage_id = ?", [A.id, TOP.id])),
     "a choice equal to the stage's own setting is not stored");
@@ -236,6 +241,13 @@ try {
   r = await call(EA, "DELETE", `/api/ea-flow/documents/${R.id}/route`);
   const kept = JSON.parse((await queryOne("SELECT planned_boxes_json j FROM ea_documents WHERE id = ?", [R.id])).j || "{}");
   ck(r.status === 200 && Object.keys(kept).join() === TOP.id, "reset drops the CC stage's boxes and keeps the signing stage's");
+
+  // The board list reads routes once for all cards; each card must still say
+  // exactly what its own route says.
+  const all = (await j(await call(EA, "GET", `/api/ea-flow/boards/${board.id}/documents`))).documents || [];
+  const differ = [];
+  for (const d of all) if (JSON.stringify(d.route) !== JSON.stringify(await routeOf(d.id))) differ.push(d.title);
+  ck(all.length > 5 && !differ.length, `the board list and each card's own route agree (${all.length} cards, differ: ${differ.join() || "none"})`);
 
   // ---------- Task 5: the executive's side ----------
   // B sits at Finance asking the CFO for concern (Task 4). The board stage is a

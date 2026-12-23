@@ -279,18 +279,41 @@ const choiceOfRow = (row) => ({ action: row.action, personId: row.person_id || n
 const sameChoice = (a, b) => a.action === b.action && (a.personId || null) === (b.personId || null)
   && [...a.peopleIds].sort().join() === [...b.peopleIds].sort().join();
 
+// What routeOut needs, read once per request however many cards are listed:
+// each stage's defaults, every document's route rows, and the people named.
+const marks = (list) => list.map(() => "?").join(",");
+async function routeContext(stages, documentIds) {
+  const rowsByDoc = new Map(documentIds.map((id) => [id, {}]));
+  if (documentIds.length) {
+    const found = await query(
+      `SELECT * FROM ea_document_route WHERE document_id IN (${marks(documentIds)})`, documentIds);
+    for (const r of found) rowsByDoc.get(r.document_id)[r.stage_id] = r;
+  }
+  const defaults = new Map(await Promise.all(stages.map(async (s) => [s.id, await stageDefaults(s)])));
+  const choices = [...defaults.values(), ...[...rowsByDoc.values()].flatMap((rows) => Object.values(rows).map(choiceOfRow))];
+  const ids = [...new Set(choices.flatMap((c) => [c.personId, ...c.peopleIds]).filter(Boolean))];
+  // Inactive people are read too: a single named person is shown even when
+  // deactivated; readers are filtered to the active ones in routeOut. The map
+  // keeps the database's name order.
+  const users = ids.length
+    ? await query(`SELECT id, name, active FROM users WHERE id IN (${marks(ids)}) ORDER BY name`, ids) : [];
+  return { defaults, rowsByDoc, people: new Map(users.map((u) => [u.id, u])) };
+}
+
 // Every stage, in order, as this document will meet it. `state` says whether
 // the assistant may still change it: only stages AHEAD of the card can be —
 // arriving at a stage is the moment its person is asked.
-async function routeOut(d, stages, rows) {
+function routeOut(d, stages, ctx) {
+  const rows = ctx.rowsByDoc.get(d.id) || {};
   const here = stages.find((s) => s.id === d.stage_id);
   const herePos = here ? Number(here.position) : -1;
   const out = [];
   for (const s of stages) {
     const row = rows[s.id] || null;
-    const choice = row ? choiceOfRow(row) : await stageDefaults(s);
-    const person = choice.personId ? await queryOne("SELECT id, name FROM users WHERE id = ?", [choice.personId]) : null;
-    const people = choice.action === "inform" ? await routePeople(choice.peopleIds) : [];
+    const choice = row ? choiceOfRow(row) : ctx.defaults.get(s.id);
+    const person = choice.personId ? ctx.people.get(choice.personId) : null;
+    const wanted = new Set(choice.action === "inform" ? choice.peopleIds : []);
+    const people = wanted.size ? [...ctx.people.values()].filter((u) => wanted.has(u.id) && Number(u.active) === 1) : [];
     const pos = Number(s.position);
     out.push({
       stageId: s.id, stageName: s.name, position: pos,
@@ -303,17 +326,18 @@ async function routeOut(d, stages, rows) {
   return out;
 }
 
-async function docOut(d, stageById) {
+// `shared` is the route context of a whole list; a single document builds its own.
+async function docOut(d, stageById, shared) {
   const rq = await requestFor(d);
-  const rows = await routeRows(d.id);
   const stages = stageById
     ? Object.values(stageById).sort((a, b) => Number(a.position) - Number(b.position))
     : await boardStages(d.board_id);
   const raw = stageById?.[d.stage_id] || stages.find((s) => s.id === d.stage_id)
     || await queryOne("SELECT * FROM ea_stages WHERE id = ?", [d.stage_id]);
+  const ctx = shared || await routeContext(stages, [d.id]);
   // The stage as THIS paper meets it — its route may differ from the board's.
-  const stage = applyRoute(raw, rows[raw?.id]);
-  const route = await routeOut(d, stages, rows);
+  const stage = applyRoute(raw, ctx.rowsByDoc.get(d.id)?.[raw?.id]);
+  const route = routeOut(d, stages, ctx);
   const by = await queryOne("SELECT name FROM users WHERE id = ?", [d.created_by]);
   // Has THIS visit to a signature stage asked anybody yet? The card's request
   // may belong to an earlier stage — or the stage may only have been set to
@@ -772,7 +796,8 @@ router.get("/boards/:id/documents", async (req, res, next) => {
     const stages = await boardStages(b.id);
     const stageById = Object.fromEntries(stages.map((s) => [s.id, s]));
     const docs = await query("SELECT * FROM ea_documents WHERE board_id = ? ORDER BY entered_stage_at ASC", [b.id]);
-    res.json({ documents: await Promise.all(docs.map((d) => docOut(d, stageById))) });
+    const ctx = await routeContext(stages, docs.map((d) => d.id));
+    res.json({ documents: await Promise.all(docs.map((d) => docOut(d, stageById, ctx))) });
   } catch (e) { next(e); }
 });
 
@@ -1091,7 +1116,8 @@ router.get("/documents/:id/route", async (req, res, next) => {
   try {
     const d = await myDoc(req.user.id, req.params.id);
     if (!d) return res.status(404).json({ error: "Not found" });
-    res.json({ route: await routeOut(d, await boardStages(d.board_id), await routeRows(d.id)) });
+    const stages = await boardStages(d.board_id);
+    res.json({ route: routeOut(d, stages, await routeContext(stages, [d.id])) });
   } catch (e) { next(e); }
 });
 
@@ -1135,6 +1161,10 @@ router.put("/documents/:id/route", async (req, res, next) => {
         return res.status(409).json({ error: s.id === d.stage_id
           ? `The card is at "${s.name}" now — move it back to change this stage`
           : `"${s.name}" is behind the card — move it back to change this stage` });
+      }
+      // The card completes only on reaching the board's last stage.
+      if (action === "skip" && s.id === stages[stages.length - 1].id) {
+        return res.status(400).json({ error: `"${s.name}" is the last stage — a document must finish there, so it cannot be skipped` });
       }
       if ((action === "sign" || action === "concern") && !choice.personId) {
         return res.status(400).json({ error: `Choose who ${action === "sign" ? "signs" : "gives their concern"} at "${s.name}"` });
