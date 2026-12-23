@@ -336,3 +336,88 @@ jobs:
             # Retired asset: Leave Approval no longer uses a template. scp does not
             # prune deleted files, so remove the stale copy explicitly (exact name only).
             find /home/ubuntu/OneSign -name 'leave-template.xlsx' -delete 2>/dev/null || true
+
+      - name: Serve the main page through the app (framing rule follows Admin → Integrations)
+        uses: appleboy/ssh-action@v1
+        with:
+          host: ${{ secrets.WAQF_EC2_HOST }}
+          username: ubuntu
+          key: ${{ secrets.WAQF_EC2_SSH_KEY }}
+          script: |
+            # Clickjacking: nginx served the main page (index.html) straight from
+            # disk, so it went out with no framing rule and any site could show
+            # SignFlow inside its own page. The app already sends the right rule on
+            # everything it serves — frame-ancestors from Admin → Integrations, or
+            # X-Frame-Options: DENY when no system is connected — and it reads that
+            # list live, so it can never go stale. So the page fallback is handed
+            # to the app; every other file (assets, sw.js, version.json, the
+            # maintenance page) is still served by nginx exactly as before.
+            #   location / { … try_files $uri $uri/ /index.html; }
+            #     becomes   try_files $uri @signflow_page;
+            #   + location @signflow_page { proxy_pass <app>; }
+            #   + location = /index.html { return 302 /; }   (the file itself, by name)
+            #   + if the app does not answer (restart, crash): the file from disk,
+            #     with X-Frame-Options: SAMEORIGIN, so the site still loads.
+            # Done once (marker: @signflow_page); a site file not in that shape is
+            # left alone and named. A failed config test or a page that comes back
+            # without a rule restores the file as it was.
+            APP=http://127.0.0.1:5000
+            SITE=$(readlink -f /etc/nginx/sites-enabled/default 2>/dev/null)
+            BACKUP_DIR=/etc/nginx/signflow-backup
+            page_rule() { curl -skI https://127.0.0.1/ -H "Host: localhost" | grep -iE '^(content-security-policy|x-frame-options):' | tr -d '\r'; }
+            if [ -z "$SITE" ] || [ ! -f "$SITE" ]; then
+              echo "WARNING: no nginx site file at /etc/nginx/sites-enabled/default — main page left as it was"
+            elif sudo grep -q '@signflow_page' "$SITE"; then
+              echo "main page already served by the app"
+            elif [ "$(sudo grep -cF 'try_files $uri $uri/ /index.html;' "$SITE")" != "1" ] \
+              || [ "$(sudo grep -cE '^[[:space:]]*location / \{' "$SITE")" != "1" ]; then
+              echo "WARNING: $SITE is not in the expected shape (one 'location / {' with one 'try_files \$uri \$uri/ /index.html;') — main page left as it was"
+            else
+              # The backup lives outside sites-enabled: nginx includes every file there.
+              sudo mkdir -p "$BACKUP_DIR"
+              sudo cp -p "$SITE" "$BACKUP_DIR/default.before-page-through-app"
+              TMP=$(mktemp)
+              sudo awk -v app="$APP" '
+                !done && /^[[:space:]]*location \/ \{/ {
+                  ind = $0; sub(/location.*/, "", ind)
+                  print ind "# SignFlow: the main page comes from the app, which sends the framing rule."
+                  print ind "location @signflow_page {"
+                  print ind "    proxy_pass " app ";"
+                  print ind "    proxy_set_header Host $host;"
+                  print ind "    proxy_set_header X-Real-IP $remote_addr;"
+                  print ind "    proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;"
+                  print ind "    proxy_set_header X-Forwarded-Proto $scheme;"
+                  print ind "    # App restarting or down: still show the page, framed by nobody else."
+                  print ind "    error_page 502 504 = @signflow_page_offline;"
+                  print ind "}"
+                  print ind "location @signflow_page_offline {"
+                  print ind "    add_header X-Frame-Options SAMEORIGIN always;"
+                  print ind "    add_header Cache-Control \"no-store\" always;"
+                  print ind "    try_files /index.html =404;"
+                  print ind "}"
+                  print ind "location = /index.html {"
+                  print ind "    return 302 /$is_args$args;"
+                  print ind "}"
+                  done = 1
+                }
+                { sub(/try_files \$uri \$uri\/ \/index\.html;/, "try_files $uri @signflow_page;"); print }
+              ' "$SITE" > "$TMP"
+              sudo cp "$TMP" "$SITE"; rm -f "$TMP"
+              if ! sudo nginx -t 2>/dev/null; then
+                echo "nginx config test failed — restoring the site file as it was"
+                sudo cp -p "$BACKUP_DIR/default.before-page-through-app" "$SITE"
+              else
+                sudo systemctl reload nginx; sleep 2
+                RULE=$(page_rule)
+                if [ -z "$RULE" ]; then
+                  echo "WARNING: the main page came back with no framing rule — restoring the site file as it was"
+                  sudo cp -p "$BACKUP_DIR/default.before-page-through-app" "$SITE"
+                  sudo nginx -t 2>/dev/null && sudo systemctl reload nginx
+                else
+                  echo "main page now served by the app"
+                fi
+              fi
+            fi
+            echo "main page framing rule: $(page_rule)"
+            echo "request page framing rule: $(curl -skI 'https://127.0.0.1/?request=x&from=hrms' -H 'Host: localhost' | grep -iE '^(content-security-policy|x-frame-options):' | tr -d '\r')"
+            echo "asset still from nginx: $(curl -skI https://127.0.0.1/version.json -H 'Host: localhost' | grep -iE '^(server|cache-control):' | tr -d '\r' | tr '\n' ' ')"
