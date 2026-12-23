@@ -336,7 +336,7 @@ export function Board({ board, executives, notify, onBoardChanged, layout = "til
           onClose={() => setPlanning(null)} />
       )}
       {routing && (
-        <RouteSettings doc={routing} executives={executives}
+        <RouteSettings key={routing.id} doc={routing} executives={executives}
           onSaved={(updated, message) => {
             setDocs((ds) => ds.map((d) => (d.id === updated.id ? updated : d)));
             setRouting(null);

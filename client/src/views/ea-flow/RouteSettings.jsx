@@ -28,15 +28,29 @@ export function RouteSettings({ doc, executives, onSaved, onClose }) {
     people: r.peopleIds.map((id) => ({ id, name: nameOf(id) })),
   });
 
+  // Only what the assistant changed is checked and sent: an untouched stage
+  // that names nobody must not block the save.
+  const init = Object.fromEntries((doc.route || []).map((r) => [r.stageId, r]));
+  const isDirty = (r) => {
+    const o = init[r.stageId];
+    if (!o || r.state !== "ahead") return false;
+    if (r.action !== o.action) return true;
+    if (takesPerson(r.action)) return r.personId !== (o.person?.id || "");
+    if (r.action !== "inform") return false;
+    const was = new Set((o.people || []).map((p) => p.id));
+    return r.peopleIds.length !== was.size || r.peopleIds.some((id) => !was.has(id));
+  };
+
   const save = async () => {
-    const ahead = rows.filter((r) => r.state === "ahead");
-    const noOne = ahead.find((r) => needsPerson(r.action) && !r.personId);
+    const dirty = rows.filter(isDirty);
+    if (!dirty.length) return onClose();
+    const noOne = dirty.find((r) => needsPerson(r.action) && !r.personId);
     if (noOne) return setErr(`Choose who ${noOne.action === "sign" ? "signs" : "gives their concern"} at "${noOne.stageName}"`);
-    const noReaders = ahead.find((r) => r.action === "inform" && !r.peopleIds.length);
+    const noReaders = dirty.find((r) => r.action === "inform" && !r.peopleIds.length);
     if (noReaders) return setErr(`Choose who is shown it at "${noReaders.stageName}"`);
     setBusy(true); setErr(null);
     try {
-      const updated = await api.eaSetRoute(doc.id, ahead.map((r) => ({
+      const updated = await api.eaSetRoute(doc.id, dirty.map((r) => ({
         stageId: r.stageId, action: r.action,
         personId: takesPerson(r.action) ? (r.personId || null) : null,
         peopleIds: r.action === "inform" ? r.peopleIds : [],
@@ -45,6 +59,7 @@ export function RouteSettings({ doc, executives, onSaved, onClose }) {
     } catch (e) { setErr(e.message || "Could not save the route"); setBusy(false); }
   };
   const reset = async () => {
+    if (!window.confirm("Put every stage back to the board's settings for this document?")) return;
     setBusy(true); setErr(null);
     try { onSaved(await api.eaResetRoute(doc.id), "Back to the board's settings"); }
     catch (e) { setErr(e.message || "Could not reset the route"); setBusy(false); }
@@ -72,7 +87,7 @@ export function RouteSettings({ doc, executives, onSaved, onClose }) {
                     <span className="text-sm opacity-70">{r.action === "inform" ? (r.people || []).map((p) => p.name).join(", ") || "—" : r.person?.name || "—"}</span>
                   ) : r.action === "inform" ? (
                     <div>
-                      <button className="text-xs opacity-80 inline-flex items-center gap-1" onClick={() => setOpenPeople(openPeople === r.stageId ? null : r.stageId)}>
+                      <button type="button" aria-expanded={openPeople === r.stageId} className="text-xs opacity-80 inline-flex items-center gap-1" onClick={() => setOpenPeople(openPeople === r.stageId ? null : r.stageId)}>
                         <ChevronDown size={12} style={{ transform: openPeople === r.stageId ? "none" : "rotate(-90deg)" }} />
                         {r.peopleIds.length ? `${r.peopleIds.length} ${r.peopleIds.length === 1 ? "person" : "people"}` : "Choose people"}
                       </button>
@@ -89,7 +104,7 @@ export function RouteSettings({ doc, executives, onSaved, onClose }) {
                       )}
                     </div>
                   ) : (
-                    <select className="w-full text-sm" value={r.personId} onChange={(e) => patch(r.stageId, { personId: e.target.value })}>
+                    <select className="w-full text-sm" value={r.personId} aria-label={`Who at ${r.stageName}`} onChange={(e) => patch(r.stageId, { personId: e.target.value })}>
                       <option value="">{r.action === "approve" ? "Nobody — stamp on arrival" : "Choose…"}</option>
                       {withCurrent(executives, r.person ? [r.person] : []).map((x) => (
                         <option key={x.id} value={x.id}>{x.name}{x.earlier ? " · chosen earlier" : ""}</option>
@@ -112,7 +127,7 @@ export function RouteSettings({ doc, executives, onSaved, onClose }) {
 
                 <div className="text-xs leading-relaxed opacity-80">
                   {r.state === "passed" ? "Passed." : r.state === "current" ? `The card is here now. ${routeSentence(view(r))}` : routeSentence(view(r))}
-                  {r.changed && r.state === "ahead" && <span className="ml-1 pill pill-pending">changed</span>}
+                  {(r.changed || isDirty(r)) && r.state === "ahead" && <span className="ml-1 pill pill-pending">changed</span>}
                 </div>
               </div>
             );
