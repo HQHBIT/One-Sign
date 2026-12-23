@@ -792,6 +792,23 @@ async function runSchema() {
     CONSTRAINT fk_ea_appr_user  FOREIGN KEY (approved_by) REFERENCES users(id)        ON DELETE CASCADE
   ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci`);
 
+  // A route for each document (owner, 2026-12-22): what a stage does for ONE
+  // paper — sign, concern, approve, inform or skip — and who does it. A row
+  // exists only where the assistant changed the stage's usual setting. CREATE
+  // only, after both parent tables exist (fresh-DB ordering).
+  await tryExec(`CREATE TABLE IF NOT EXISTS ea_document_route (
+    document_id  VARCHAR(64)  NOT NULL,
+    stage_id     VARCHAR(64)  NOT NULL,
+    action       ENUM('hold','sign','concern','approve','inform','skip') NOT NULL,
+    person_id    VARCHAR(64)  NULL,
+    people_json  TEXT         NULL,
+    updated_at   BIGINT       NOT NULL,
+    updated_by   VARCHAR(64)  NOT NULL,
+    PRIMARY KEY (document_id, stage_id),
+    CONSTRAINT fk_ea_route_doc   FOREIGN KEY (document_id) REFERENCES ea_documents(id) ON DELETE CASCADE,
+    CONSTRAINT fk_ea_route_stage FOREIGN KEY (stage_id)    REFERENCES ea_stages(id)    ON DELETE CASCADE
+  ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci`);
+
   // Screenshots and screen recordings attached to a report. A JSON list rather
   // than a table of its own: they are only ever read with their report, never
   // queried across reports, and a report without its attachments is not a thing

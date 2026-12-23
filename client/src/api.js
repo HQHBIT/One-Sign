@@ -446,6 +446,10 @@ export const api = {
   eaSendForReview(id, userIds) { return this.fetch(`/api/ea-flow/documents/${id}/review`, { method: "POST", body: JSON.stringify({ userIds }) }); },
   // Replaces the whole signature layout: { stageId: [box, …] }.
   eaPlanBoxes(id, boxesByStage) { return this.fetch(`/api/ea-flow/documents/${id}/planned-boxes`, { method: "PUT", body: JSON.stringify({ boxesByStage }) }); },
+  // A route for each document: what each stage does for THIS paper, and who.
+  eaRoute(id) { return this.fetch(`/api/ea-flow/documents/${id}/route`).then(r => r.route); },
+  eaSetRoute(id, stages) { return this.fetch(`/api/ea-flow/documents/${id}/route`, { method: "PUT", body: JSON.stringify({ stages }) }).then(r => r.document); },
+  eaResetRoute(id) { return this.fetch(`/api/ea-flow/documents/${id}/route`, { method: "DELETE" }).then(r => r.document); },
   // Stamps the stage the card is on as approved. Answers with the stage that
   // comes next, so the board can offer to move it on.
   eaApprove(id) { return this.fetch(`/api/ea-flow/documents/${id}/approve`, { method: "POST", body: "{}" }); },

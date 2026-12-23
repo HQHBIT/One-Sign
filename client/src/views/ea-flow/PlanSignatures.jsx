@@ -1,8 +1,9 @@
 import { useEffect, useMemo, useState, lazy, Suspense } from "react";
-import { PenLine, Check, Eye, Minus, ChevronDown, Send, Stamp } from "lucide-react";
+import { PenLine, Check, Eye, Minus, ChevronDown, Send, Stamp, CircleCheck, SkipForward } from "lucide-react";
 import { api } from "../../api.js";
 import { ModalShell } from "../../components/ModalShell.jsx";
 import { stageColour, withCurrent } from "./time.js";
+import { KIND_ACTION } from "./route.js";
 
 const DocPreview = lazy(() => import("../../viewer.jsx").then((m) => ({ default: m.DocPreview })));
 
@@ -29,14 +30,20 @@ const parseMarkerId = (id) => {
 
 const kindOf = (s) => s?.kind || (s?.requiresSignature ? "signature" : "plain");
 
-// The three things a column can ask of a person, in the words this screen uses.
+// What a stage can do for THIS paper, in the words this screen uses.
 // "Reads" is the CC stage: shown the document, never asked to sign.
 const ASKS = [
   ["plain", "No one", Minus],
   ["signature", "Signs", PenLine],
+  ["review", "Concern", CircleCheck],
   ["cc", "Reads", Eye],
   ["approval", "Approves", Stamp],
+  ["skip", "Skip", SkipForward],
 ];
+// The kinds that name one person.
+const ONE_PERSON = ["signature", "review", "approval"];
+// Only stages ahead of the card can change; the server refuses the rest.
+const isLocked = (s) => !!s.routeState && s.routeState !== "ahead";
 
 export function PlanSignatures({ doc, stages, executives, onSaved, onStagesChanged, onClose }) {
   const signatureStages = useMemo(
@@ -49,6 +56,10 @@ export function PlanSignatures({ doc, stages, executives, onSaved, onStagesChang
   // Which stage's reader list is open. Tick boxes for several people need room,
   // so only one stage shows them at a time.
   const [openCc, setOpenCc] = useState(null);
+  // A choice that still needs a person (stage id -> kind): shown with its
+  // picker, saved only once somebody is chosen.
+  const [pending, setPending] = useState({});
+  const unpend = (id) => setPending((p) => { const next = { ...p }; delete next[id]; return next; });
   const [byStage, setByStage] = useState(() => {
     const seed = {};
     for (const s of signatureStages) seed[s.id] = (doc.plannedBoxes?.[s.id] || []).map((b) => ({ ...b }));
@@ -74,32 +85,45 @@ export function PlanSignatures({ doc, stages, executives, onSaved, onStagesChang
     return () => { dead = true; if (url) URL.revokeObjectURL(url); };
   }, [doc.id]);
 
-  // Changing what a stage asks for changes the BOARD, not this document, so it
-  // is saved there and then — the layout's own Save button covers the boxes.
+  // What a stage asks for, for THIS paper only (owner, 2026-12-22) — saved to
+  // the document's route; the board's stage is never changed from here.
   const setAsk = async (stage, kind, extra) => {
-    if (savingStage) return;
+    if (busy || savingStage) return;
+    if (isLocked(stage)) {
+      setErr(`The card is at or past "${stage.name}" — move it back to change this stage`);
+      return;
+    }
     if (kind === "cc" && !extra?.ccIds?.length && !(stage.ccPeople || []).length) {
       // A reading stage with nobody on it would be refused by the server. Open
       // the list instead of failing, so the next click is the useful one.
+      setPending((p) => ({ ...p, [stage.id]: "cc" }));
       setOpenCc(stage.id);
+      setErr(null);
+      return;
+    }
+    // A choice made in the dropdown wins, "Nobody" included. Otherwise keep
+    // whoever is named; signing and concern need someone, approving does not.
+    const personId = !ONE_PERSON.includes(kind) ? null
+      : extra && "signerId" in extra ? (extra.signerId || null)
+      : (stage.signer?.id || null);
+    // Never pick somebody for the assistant: show the picker and wait.
+    if ((kind === "signature" || kind === "review") && !personId) {
+      setPending((p) => ({ ...p, [stage.id]: kind }));
+      setErr(null);
       return;
     }
     setSavingStage(stage.id); setErr(null);
     try {
-      await api.eaUpdateStage(stage.id, {
-        name: stage.name,
-        kind,
-        // Still sent, so a server mid-deploy that knows only this flag cannot
-        // read a reading stage as one that demands a signature.
-        requiresSignature: kind === "signature",
-        signerId: kind === "signature" ? (extra?.signerId || stage.signer?.id || executives[0]?.id || null) : null,
-        ccUserIds: kind === "cc" ? (extra?.ccIds || (stage.ccPeople || []).map((p) => p.id)) : [],
-      });
-      // Boxes for a stage that no longer signs are not a layout any more. Drop
-      // them here rather than letting the save be refused later.
+      const updated = await api.eaSetRoute(doc.id, [{
+        stageId: stage.id, action: KIND_ACTION[kind], personId,
+        peopleIds: kind === "cc" ? (extra?.ccIds || (stage.ccPeople || []).map((p) => p.id)) : [],
+      }]);
+      // Boxes for a stage that no longer signs are not a layout any more. The
+      // server drops them; drop them here too so the screen agrees.
       if (kind !== "signature") setByStage((prev) => { const next = { ...prev }; delete next[stage.id]; return next; });
       if (kind !== "cc") setOpenCc((id) => (id === stage.id ? null : id));
-      await onStagesChanged();
+      await onStagesChanged(updated);
+      unpend(stage.id);
     } catch (e) { setErr(e.message || "Could not change what that stage asks for"); }
     finally { setSavingStage(null); }
   };
@@ -158,7 +182,7 @@ export function PlanSignatures({ doc, stages, executives, onSaved, onStagesChang
       : (() => { const next = ordered.slice(hereIdx + 1).find((s) => kindOf(s) === "signature" && s.signer); return next ? { moveTo: next, stage: next } : null; })();
 
   const save = async (andSend) => {
-    if (busy) return;
+    if (busy || savingStage) return;
     setBusy(true); setErr(null);
     try {
       const r = await api.eaPlanBoxes(doc.id, byStage);
@@ -186,29 +210,42 @@ export function PlanSignatures({ doc, stages, executives, onSaved, onStagesChang
         <div className="rounded-lg overflow-hidden" style={{ border: "1px solid var(--c-ink-10)" }}>
           <div className="px-3 py-2 text-[10px] tracking-widest uppercase opacity-50"
             style={{ borderBottom: "1px solid var(--c-ink-08)" }}>
-            What each stage asks for · saved as you change it
+            What each stage asks for — this document only · saved as you change it
           </div>
           {(stages || []).map((s, i) => {
-            const kind = kindOf(s);
+            const kind = pending[s.id] || kindOf(s);
+            // The card must finish at the last stage, so it cannot be skipped.
+            const asks = i === stages.length - 1 ? ASKS.filter(([v]) => v !== "skip" || kind === "skip") : ASKS;
             const saving = savingStage === s.id;
+            const locked = isLocked(s);
             const readers = s.ccPeople || [];
             return (
               <div key={s.id} className="border-b last:border-0" style={{ borderColor: "var(--c-ink-08)" }}>
                 <div className="flex items-center gap-2 px-3 py-2 flex-wrap">
                   <span className="w-2.5 h-2.5 rounded-full shrink-0" style={{ backgroundColor: stageColour(i) }} />
                   <span className="text-sm truncate flex-1 min-w-[6rem]">{s.name}</span>
-                  <div className="inline-flex rounded-full overflow-hidden shrink-0" style={{ border: "1px solid var(--c-ink-10)" }}>
-                    {ASKS.map(([value, label, Icon]) => {
+                  {locked && (
+                    <span className="text-[10px] opacity-60 shrink-0">{s.routeState === "current" ? "Card is here" : "Passed"}</span>
+                  )}
+                  <div role="group" aria-label={`What ${s.name} asks for`} className="grid grid-cols-3 w-full rounded-lg overflow-hidden" style={{ border: "1px solid var(--c-ink-10)" }}>
+                    {asks.map(([value, label, Icon]) => {
                       // Nobody to name means nothing to ask: offering it would
                       // only produce a refusal on save. Approving names nobody,
                       // so it is always available.
-                      const blocked = (value === "signature" || value === "cc") && executives.length === 0;
+                      const blocked = ["signature", "review", "cc"].includes(value) && executives.length === 0;
                       const on = kind === value;
                       return (
-                        <button key={value} disabled={saving || blocked}
-                          title={blocked ? "No active Executive to name" : undefined}
-                          onClick={() => (on ? value === "cc" && setOpenCc(openCc === s.id ? null : s.id) : setAsk(s, value))}
-                          className="inline-flex items-center gap-1 px-2.5 py-1 text-[11px] disabled:opacity-40"
+                        <button key={value} disabled={saving || blocked || locked} aria-pressed={on}
+                          title={locked ? "The card is at or past this stage — move it back to change it"
+                            : blocked ? "No active Executive to name" : undefined}
+                          onClick={() => {
+                            if (on) { if (value === "cc") setOpenCc(openCc === s.id ? null : s.id); return; }
+                            // Back to what is saved: just drop the unfinished choice.
+                            if (pending[s.id] && value === kindOf(s)) { unpend(s.id); setErr(null); return; }
+                            unpend(s.id);
+                            setAsk(s, value);
+                          }}
+                          className="inline-flex items-center justify-center gap-1 px-2.5 py-1 text-[11px] disabled:opacity-40"
                           style={on
                             ? { backgroundColor: "var(--c-ink)", color: "var(--c-cream)" }
                             : { backgroundColor: "transparent" }}>
@@ -221,11 +258,13 @@ export function PlanSignatures({ doc, stages, executives, onSaved, onStagesChang
 
                 {/* Who it asks. One signer is a dropdown; readers are ticked,
                     because a paper is routinely shown to several at once. */}
-                {kind === "signature" && (
+                {ONE_PERSON.includes(kind) && (
                   <div className="px-3 pb-2 pl-8">
-                    <select className="w-full text-sm" disabled={saving} value={s.signer?.id || ""}
-                      onChange={(e) => setAsk(s, "signature", { signerId: e.target.value })}>
-                      {!s.signer?.id && <option value="">Choose whose signature</option>}
+                    <select className="w-full text-sm" disabled={saving || locked} value={s.signer?.id || ""}
+                      aria-label={`Who at ${s.name}`}
+                      onChange={(e) => setAsk(s, kind, { signerId: e.target.value })}>
+                      {kind === "approval" ? <option value="">Nobody — stamp on arrival</option>
+                        : !s.signer?.id && <option value="">{kind === "review" ? "Choose whose concern" : "Choose whose signature"}</option>}
                       {withCurrent(executives, s.signer ? [s.signer] : []).map((x) => (
                         <option key={x.id} value={x.id}>
                           {x.name}{x.earlier ? " · chosen earlier" : ""}
@@ -233,6 +272,9 @@ export function PlanSignatures({ doc, stages, executives, onSaved, onStagesChang
                       ))}
                     </select>
                   </div>
+                )}
+                {pending[s.id] && (
+                  <div className="px-3 pb-2 pl-8 text-xs opacity-60">Not saved until you choose who.</div>
                 )}
                 {kind === "cc" && (
                   <div className="px-3 pb-2 pl-8">
@@ -246,7 +288,7 @@ export function PlanSignatures({ doc, stages, executives, onSaved, onStagesChang
                         {withCurrent(executives, readers).map((x) => (
                           <label key={x.id} className="flex items-center gap-2.5 px-3 py-1.5 cursor-pointer text-sm border-b last:border-0"
                             style={{ borderColor: "var(--c-ink-08)" }}>
-                            <input type="checkbox" disabled={saving} checked={readers.some((p) => p.id === x.id)}
+                            <input type="checkbox" disabled={saving || locked} checked={readers.some((p) => p.id === x.id)}
                               onChange={() => toggleReader(s, x.id)} style={{ accentColor: "var(--c-gold)" }} />
                             <span className="truncate">{x.name}{x.earlier && <span className="opacity-50"> · chosen earlier</span>}</span>
                           </label>
@@ -291,7 +333,7 @@ export function PlanSignatures({ doc, stages, executives, onSaved, onStagesChang
       <div className="min-w-0">
         {signatureStages.length === 0 ? (
           <div className="text-sm opacity-70 rounded-lg p-3" style={{ backgroundColor: "rgba(15,26,46,.04)" }}>
-            No stage on this board asks for a signature yet, so there is no box to place.
+            No stage asks for a signature on this document, so there is no box to place.
             Set one to <span className="font-medium">Signs</span> and its signatory appears here.
           </div>
         ) : (
@@ -321,14 +363,14 @@ export function PlanSignatures({ doc, stages, executives, onSaved, onStagesChang
             <button className="btn-ghost" onClick={onClose}>Close</button>
             {sendTarget ? (
               <>
-                <button className="btn-ghost" disabled={busy} onClick={() => save(false)}>Save only</button>
-                <button className="btn-gold" disabled={busy} onClick={() => save(true)}
+                <button className="btn-ghost" disabled={busy || !!savingStage} onClick={() => save(false)}>Save only</button>
+                <button className="btn-gold" disabled={busy || !!savingStage} onClick={() => save(true)}
                   title={`Puts it in ${sendTarget.stage.signer?.name}'s queue and emails them`}>
                   <Send size={14} /> {busy ? "Sending…" : `Save and send to ${sendTarget.stage.signer?.name}`}
                 </button>
               </>
             ) : (
-              <button className="btn-gold" disabled={busy || !signatureStages.length} onClick={() => save(false)}>
+              <button className="btn-gold" disabled={busy || !!savingStage || !signatureStages.length} onClick={() => save(false)}>
                 <PenLine size={14} /> {busy ? "Saving…" : "Save the layout"}
               </button>
             )}

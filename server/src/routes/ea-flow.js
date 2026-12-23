@@ -28,6 +28,7 @@ import { raiseDirectRequest, DirectRequestError } from "./requests.js";
 import { UPLOAD_CEILING_BYTES, uploadSizeError } from "../uploadLimits.js";
 import { sendEmail } from "../email.js";
 import { MAX_ATTACH_BYTES } from "../workflowComplete.js";
+import { ROUTE_ACTIONS, applyRoute, routeRows, defaultAction, parsePeople } from "../eaRoute.js";
 
 const router = Router();
 const upload = multer({ storage: multer.memoryStorage(), limits: { fileSize: UPLOAD_CEILING_BYTES } });
@@ -57,6 +58,16 @@ function plannedBoxesFor(doc) {
 // One box is only a box if it carries four numbers. Checked on the way IN, so a
 // plan can never be stored in a shape that would fail days later, at the moment
 // the card finally reaches the stage.
+// Forget the boxes planned for stages that no longer sign: they would still be
+// counted, and would make the next save of the whole plan be refused.
+async function dropPlannedBoxes(doc, stageIds) {
+  const planned = plannedBoxesFor(doc);
+  const stale = stageIds.filter((id) => planned[id]);
+  if (!stale.length) return;
+  for (const id of stale) delete planned[id];
+  await execute("UPDATE ea_documents SET planned_boxes_json = ? WHERE id = ?",
+    [Object.keys(planned).length ? JSON.stringify(planned) : null, doc.id]);
+}
 const validBox = (b) => ["x", "y", "w", "h"].every((k) => typeof b?.[k] === "number");
 
 // The feature exists on HQHB deployments only. Checked before authentication
@@ -249,9 +260,84 @@ async function holderSignedOff(doc, stage) {
   return !!n?.signed_off_at;
 }
 
-async function docOut(d, stageById) {
+// ---------- a route for each document ----------
+// The people a document's own route shows something to, still active.
+const routePeople = (ids) => (ids.length
+  ? query(`SELECT id, name, role FROM users WHERE active = 1 AND id IN (${ids.map(() => "?").join(",")}) ORDER BY name`, ids)
+  : Promise.resolve([]));
+
+// What a stage does when nobody has changed it for this document.
+async function stageDefaults(s) {
+  const action = defaultAction(s);
+  return {
+    action,
+    personId: ["sign", "concern", "approve"].includes(action) ? (holderOf(s) || null) : null,
+    peopleIds: action === "inform" ? (await ccRecipients(s.id)).map((u) => u.id) : [],
+  };
+}
+const choiceOfRow = (row) => ({ action: row.action, personId: row.person_id || null, peopleIds: parsePeople(row.people_json) });
+const sameChoice = (a, b) => a.action === b.action && (a.personId || null) === (b.personId || null)
+  && [...a.peopleIds].sort().join() === [...b.peopleIds].sort().join();
+
+// What routeOut needs, read once per request however many cards are listed:
+// each stage's defaults, every document's route rows, and the people named.
+const marks = (list) => list.map(() => "?").join(",");
+async function routeContext(stages, documentIds) {
+  const rowsByDoc = new Map(documentIds.map((id) => [id, {}]));
+  if (documentIds.length) {
+    const found = await query(
+      `SELECT * FROM ea_document_route WHERE document_id IN (${marks(documentIds)})`, documentIds);
+    for (const r of found) rowsByDoc.get(r.document_id)[r.stage_id] = r;
+  }
+  const defaults = new Map(await Promise.all(stages.map(async (s) => [s.id, await stageDefaults(s)])));
+  const choices = [...defaults.values(), ...[...rowsByDoc.values()].flatMap((rows) => Object.values(rows).map(choiceOfRow))];
+  const ids = [...new Set(choices.flatMap((c) => [c.personId, ...c.peopleIds]).filter(Boolean))];
+  // Inactive people are read too: a single named person is shown even when
+  // deactivated; readers are filtered to the active ones in routeOut. The map
+  // keeps the database's name order.
+  const users = ids.length
+    ? await query(`SELECT id, name, active FROM users WHERE id IN (${marks(ids)}) ORDER BY name`, ids) : [];
+  return { defaults, rowsByDoc, people: new Map(users.map((u) => [u.id, u])) };
+}
+
+// Every stage, in order, as this document will meet it. `state` says whether
+// the assistant may still change it: only stages AHEAD of the card can be —
+// arriving at a stage is the moment its person is asked.
+function routeOut(d, stages, ctx) {
+  const rows = ctx.rowsByDoc.get(d.id) || {};
+  const here = stages.find((s) => s.id === d.stage_id);
+  const herePos = here ? Number(here.position) : -1;
+  const out = [];
+  for (const s of stages) {
+    const row = rows[s.id] || null;
+    const choice = row ? choiceOfRow(row) : ctx.defaults.get(s.id);
+    const person = choice.personId ? ctx.people.get(choice.personId) : null;
+    const wanted = new Set(choice.action === "inform" ? choice.peopleIds : []);
+    const people = wanted.size ? [...ctx.people.values()].filter((u) => wanted.has(u.id) && Number(u.active) === 1) : [];
+    const pos = Number(s.position);
+    out.push({
+      stageId: s.id, stageName: s.name, position: pos,
+      action: choice.action, defaultAction: defaultAction(s), changed: !!row,
+      person: person ? { id: person.id, name: person.name } : null,
+      people: people.map((u) => ({ id: u.id, name: u.name })),
+      state: s.id === d.stage_id ? "current" : pos < herePos ? "passed" : "ahead",
+    });
+  }
+  return out;
+}
+
+// `shared` is the route context of a whole list; a single document builds its own.
+async function docOut(d, stageById, shared) {
   const rq = await requestFor(d);
-  const stage = stageById?.[d.stage_id] || await queryOne("SELECT * FROM ea_stages WHERE id = ?", [d.stage_id]);
+  const stages = stageById
+    ? Object.values(stageById).sort((a, b) => Number(a.position) - Number(b.position))
+    : await boardStages(d.board_id);
+  const raw = stageById?.[d.stage_id] || stages.find((s) => s.id === d.stage_id)
+    || await queryOne("SELECT * FROM ea_stages WHERE id = ?", [d.stage_id]);
+  const ctx = shared || await routeContext(stages, [d.id]);
+  // The stage as THIS paper meets it — its route may differ from the board's.
+  const stage = applyRoute(raw, ctx.rowsByDoc.get(d.id)?.[raw?.id]);
+  const route = routeOut(d, stages, ctx);
   const by = await queryOne("SELECT name FROM users WHERE id = ?", [d.created_by]);
   // Has THIS visit to a signature stage asked anybody yet? The card's request
   // may belong to an earlier stage — or the stage may only have been set to
@@ -288,6 +374,9 @@ async function docOut(d, stageById) {
     // stages after it can see it happened, and when.
     approvals: approvals,
     approvedHere: approvals.some((a) => a.stageId === d.stage_id),
+    // Who does what at each stage for this paper, and what happens next.
+    route,
+    next: route.find((r) => r.state === "ahead" && r.action !== "skip") || null,
   };
 }
 
@@ -308,7 +397,7 @@ async function sourceFor(requestId) {
 // notify false records the ask without emailing: the stage still appears in
 // that person's list, they are simply not told by email. The record and the
 // notification are separate things, and the switch only governs the second.
-async function noticeCc({ doc, stage, person, at, source = "stage", notify = true }) {
+async function noticeCc({ doc, stage, person, at, source = "stage", notify = true, asks = null }) {
   if (source === "adhoc") {
     // Belongs to the document rather than a stage, so the unique key cannot
     // catch a repeat — refresh by hand, which is also what makes sending the
@@ -338,7 +427,7 @@ async function noticeCc({ doc, stage, person, at, source = "stage", notify = tru
     template: "ea_cc_notice",
     // A one-off review has no stage to name; the email simply says it was
     // shared to read, which is all the reader needs to know either way.
-    ctx: { name: to.name, title: doc.title, stageName: source === "adhoc" ? "" : stage?.name, documentId: doc.id },
+    ctx: { name: to.name, title: doc.title, stageName: source === "adhoc" ? "" : stage?.name, documentId: doc.id, asks },
   }).catch(() => {});
 }
 
@@ -617,7 +706,7 @@ async function signatureSettings(req, body, current = null) {
   const signerId = body.signerId === undefined ? current?.signer_id : (body.signerId || null);
   if (!signerId) {
     return kind === "review"
-      ? "Choose who should read and sign off at this stage"
+      ? "Choose whose concern is needed at this stage"
       : "Choose whose signature this stage needs";
   }
   // The stage's existing signer may stay; a new one must be an executive.
@@ -669,6 +758,13 @@ router.put("/stages/:id", async (req, res, next) => {
   } catch (e) { next(e); }
 });
 
+// A card completes only on reaching the last stage, so whichever stage is last
+// after stages move or go cannot stay skipped for any document: it falls back
+// to the board's own setting.
+const clearSkipOnLastStage = (boardId) => execute(
+  `DELETE FROM ea_document_route WHERE action = 'skip'
+      AND stage_id = (SELECT id FROM ea_stages WHERE board_id = ? ORDER BY position DESC LIMIT 1)`, [boardId]);
+
 router.delete("/stages/:id", async (req, res, next) => {
   try {
     const s = await myStage(req.user.id, req.params.id);
@@ -679,6 +775,7 @@ router.delete("/stages/:id", async (req, res, next) => {
     // Close the gap so positions stay 1..n.
     const rest = await boardStages(s.board_id);
     for (let i = 0; i < rest.length; i++) await execute("UPDATE ea_stages SET position = ? WHERE id = ?", [i + 1, rest[i].id]);
+    await clearSkipOnLastStage(s.board_id);
     res.json({ ok: true });
   } catch (e) { next(e); }
 });
@@ -693,6 +790,7 @@ router.put("/boards/:id/stages/order", async (req, res, next) => {
     if (!ids || ids.length !== current.length || new Set(ids).size !== ids.length || !ids.every((id) => current.includes(id)))
       return res.status(400).json({ error: "Send every stage of the board, once, in the new order" });
     for (let i = 0; i < ids.length; i++) await execute("UPDATE ea_stages SET position = ? WHERE id = ?", [i + 1, ids[i]]);
+    await clearSkipOnLastStage(b.id);
     res.json({ stages: await Promise.all((await boardStages(b.id)).map(stageOut)) });
   } catch (e) { next(e); }
 });
@@ -707,7 +805,8 @@ router.get("/boards/:id/documents", async (req, res, next) => {
     const stages = await boardStages(b.id);
     const stageById = Object.fromEntries(stages.map((s) => [s.id, s]));
     const docs = await query("SELECT * FROM ea_documents WHERE board_id = ? ORDER BY entered_stage_at ASC", [b.id]);
-    res.json({ documents: await Promise.all(docs.map((d) => docOut(d, stageById))) });
+    const ctx = await routeContext(stages, docs.map((d) => d.id));
+    res.json({ documents: await Promise.all(docs.map((d) => docOut(d, stageById, ctx))) });
   } catch (e) { next(e); }
 });
 
@@ -903,6 +1002,9 @@ router.delete("/documents/:id", async (req, res, next) => {
 // card is created at one instant and its first movement written at the next,
 // the two disagree by however long the insert took. The upload route passes
 // the timestamp it already used, which keeps them identical.
+// Where to fix a stage that can no longer ask anybody.
+const fixHint = (s) => (s?.route_changed ? "edit the route for this document" : "edit the stage");
+
 // Asks a signature stage's signatory to sign this card: raises the ordinary
 // direct request (which is what puts it in their queue and emails them).
 // Returns { raised } or { status, error }. Shared by entering a stage and by
@@ -919,7 +1021,7 @@ async function raiseSignature({ doc, to, boxes, actor }) {
   // A stage already set up keeps its signer, even one chosen before the
   // signatory list was narrowed to Executive Management.
   const signer = to.signer_id && await stillSignable(to.signer_id);
-  if (!signer) return { status: 400, error: "This stage's signatory is no longer available — edit the stage" };
+  if (!signer) return { status: 400, error: `This stage's signatory is no longer available — ${fixHint(to)}` };
   const { bytes } = await currentBytes(doc);
   const ext = doc.file_type === "pdf" ? "pdf" : "xlsx";
   try {
@@ -960,8 +1062,9 @@ async function enterStage({ doc, from, to, boxes, actor, at }) {
     // Everyone on the stage, not the first of them. A stage whose people have
     // all been deactivated would silently copy nobody, so that is refused —
     // the assistant should know the stage no longer does anything.
-    const people = await ccRecipients(to.id);
-    if (!people.length) return { status: 400, error: "Nobody on this stage can be shown the document any more — edit the stage" };
+    // This paper's own readers when its route names them; else the stage's.
+    const people = to.route_people ? await routePeople(to.route_people) : await ccRecipients(to.id);
+    if (!people.length) return { status: 400, error: `Nobody on this stage can be shown the document any more — ${fixHint(to)}` };
     for (const person of people) await noticeCc({ doc, stage: to, person, at: now, notify: notifiesHolder(to) });
   }
 
@@ -972,9 +1075,9 @@ async function enterStage({ doc, from, to, boxes, actor, at }) {
     const holderId = holderOf(to);
     const person = holderId ? await queryOne("SELECT id, name, email FROM users WHERE id = ? AND active = 1", [holderId]) : null;
     if (!person) {
-      return { status: 400, error: "The person this stage names is no longer active — edit the stage" };
+      return { status: 400, error: `The person this stage names is no longer active — ${fixHint(to)}` };
     }
-    await noticeCc({ doc, stage: to, person, at: now, notify: notifiesHolder(to) });
+    await noticeCc({ doc, stage: to, person, at: now, notify: notifiesHolder(to), asks: isReview(to) ? "concern" : "approve" });
   }
 
   if (isApproval(to) && !holderOf(to)) {
@@ -1016,6 +1119,115 @@ async function enterStage({ doc, from, to, boxes, actor, at }) {
   return null;
 }
 
+// ---------- a route for each document ----------
+// GET: every stage as this paper will meet it.
+router.get("/documents/:id/route", async (req, res, next) => {
+  try {
+    const d = await myDoc(req.user.id, req.params.id);
+    if (!d) return res.status(404).json({ error: "Not found" });
+    const stages = await boardStages(d.board_id);
+    res.json({ route: routeOut(d, stages, await routeContext(stages, [d.id])) });
+  } catch (e) { next(e); }
+});
+
+// PUT { stages: [{ stageId, action, personId?, peopleIds? }] } — change what
+// some stages do for THIS paper. Stages not listed keep their current choice.
+// A choice equal to the stage's own setting is stored as "no change".
+router.put("/documents/:id/route", async (req, res, next) => {
+  try {
+    const d = await myDoc(req.user.id, req.params.id);
+    if (!d) return res.status(404).json({ error: "Not found" });
+    const list = Array.isArray(req.body?.stages) ? req.body.stages : null;
+    if (!list) return res.status(400).json({ error: "Send the stages to change" });
+    const stages = await boardStages(d.board_id);
+    const here = stages.find((s) => s.id === d.stage_id);
+    const herePos = here ? Number(here.position) : -1;
+    if (list.length > stages.length) return res.status(400).json({ error: "Too many stages in one request" });
+    const rows = await routeRows(d.id);
+
+    const writes = [];
+    const seen = new Set();
+    for (const item of list) {
+      const s = stages.find((x) => x.id === String(item?.stageId || ""));
+      if (!s) return res.status(400).json({ error: "Choose a stage on this board" });
+      if (seen.has(s.id)) return res.status(400).json({ error: `"${s.name}" is listed twice` });
+      seen.add(s.id);
+      const action = String(item?.action || "");
+      if (!ROUTE_ACTIONS.includes(action)) return res.status(400).json({ error: `Choose what happens at "${s.name}"` });
+      const wantsPerson = ["sign", "concern", "approve"].includes(action);
+      // Blank or non-string ids name nobody, so they never count as a choice.
+      const personId = typeof item?.personId === "string" ? item.personId.trim() : "";
+      const peopleIds = action === "inform" && Array.isArray(item?.peopleIds)
+        ? [...new Set(item.peopleIds.filter((x) => typeof x === "string" && x.trim()).map((x) => x.trim()))] : [];
+      if (peopleIds.length > 50) return res.status(400).json({ error: `Choose at most 50 people at "${s.name}"` });
+      const choice = { action, personId: wantsPerson && personId ? personId : null, peopleIds };
+      const defaults = await stageDefaults(s);
+      const current = rows[s.id] ? choiceOfRow(rows[s.id]) : defaults;
+      if (sameChoice(choice, current)) continue;
+
+      // Only stages ahead of the card. Arriving is when its person is asked.
+      if (Number(s.position) <= herePos) {
+        return res.status(409).json({ error: s.id === d.stage_id
+          ? `The card is at "${s.name}" now — move it back to change this stage`
+          : `"${s.name}" is behind the card — move it back to change this stage` });
+      }
+      // The card completes only on reaching the board's last stage.
+      if (action === "skip" && s.id === stages[stages.length - 1].id) {
+        return res.status(400).json({ error: `"${s.name}" is the last stage — a document must finish there, so it cannot be skipped` });
+      }
+      if ((action === "sign" || action === "concern") && !choice.personId) {
+        return res.status(400).json({ error: `Choose who ${action === "sign" ? "signs" : "gives their concern"} at "${s.name}"` });
+      }
+      if (action === "inform" && !choice.peopleIds.length) {
+        return res.status(400).json({ error: `Choose who is shown it at "${s.name}"` });
+      }
+      // Executive Management only (owner, 2026-10-31) — except the person the
+      // stage itself already names, who keeps working ("chosen earlier").
+      const grandfathered = new Set([defaults.personId, ...defaults.peopleIds].filter(Boolean));
+      for (const id of [choice.personId, ...choice.peopleIds].filter(Boolean)) {
+        if (grandfathered.has(id) ? !(await stillSignable(id)) && !(await signableExecutive(id)) : !(await signableExecutive(id))) {
+          return res.status(400).json({ error: `Only Executive Management can be named at "${s.name}"` });
+        }
+      }
+      writes.push({ s, choice, isDefault: sameChoice(choice, defaults) });
+    }
+
+    const at = Date.now();
+    for (const { s, choice, isDefault } of writes) {
+      if (isDefault) {
+        await execute("DELETE FROM ea_document_route WHERE document_id = ? AND stage_id = ?", [d.id, s.id]);
+      } else {
+        await execute(
+          `INSERT INTO ea_document_route (document_id, stage_id, action, person_id, people_json, updated_at, updated_by)
+           VALUES (?, ?, ?, ?, ?, ?, ?)
+           ON DUPLICATE KEY UPDATE action = VALUES(action), person_id = VALUES(person_id), people_json = VALUES(people_json),
+                                   updated_at = VALUES(updated_at), updated_by = VALUES(updated_by)`,
+          [d.id, s.id, choice.action, choice.personId, choice.action === "inform" ? JSON.stringify(choice.peopleIds) : null, at, req.user.id]);
+      }
+    }
+    await dropPlannedBoxes(d, writes.filter((w) => w.choice.action !== "sign").map((w) => w.s.id));
+    res.json({ document: await docOut(await queryOne("SELECT * FROM ea_documents WHERE id = ?", [d.id])) });
+  } catch (e) { next(e); }
+});
+
+// DELETE — every stage AHEAD of the card back to the board's own setting.
+// Stages already passed keep their record of what was done there.
+router.delete("/documents/:id/route", async (req, res, next) => {
+  try {
+    const d = await myDoc(req.user.id, req.params.id);
+    if (!d) return res.status(404).json({ error: "Not found" });
+    const here = await queryOne("SELECT position FROM ea_stages WHERE id = ?", [d.stage_id]);
+    await execute(
+      `DELETE r FROM ea_document_route r JOIN ea_stages s ON s.id = r.stage_id
+        WHERE r.document_id = ? AND s.position > ?`, [d.id, here ? Number(here.position) : -1]);
+    // Ahead of the card, each stage is now the board's own again.
+    const herePos = here ? Number(here.position) : -1;
+    await dropPlannedBoxes(d, (await boardStages(d.board_id))
+      .filter((s) => Number(s.position) > herePos && !needsSignature(s)).map((s) => s.id));
+    res.json({ document: await docOut(await queryOne("SELECT * FROM ea_documents WHERE id = ?", [d.id])) });
+  } catch (e) { next(e); }
+});
+
 // ---------- lay out every signature box up front ----------
 // A paper that three people must sign has three boxes to place. Asked for one
 // at a time, days apart, the assistant never sees them together and cannot tell
@@ -1034,13 +1246,16 @@ router.put("/documents/:id/planned-boxes", async (req, res, next) => {
     }
 
     const stages = await boardStages(d.board_id);
+    const rows = await routeRows(d.id);
     const out = {};
     for (const [stageId, boxes] of Object.entries(body)) {
       const stage = stages.find((s) => s.id === stageId);
       // Only a signature stage has anything to do with a box. Refusing rather
       // than ignoring, so a plan can never silently lose part of itself.
       if (!stage) return res.status(400).json({ error: "Choose a stage on this board" });
-      if (!needsSignature(stage)) return res.status(400).json({ error: `"${stage.name}" does not ask for a signature` });
+      if (!needsSignature(applyRoute(stage, rows[stage.id]))) {
+        return res.status(400).json({ error: `"${stage.name}" does not ask for a signature on this document` });
+      }
       const list = Array.isArray(boxes) ? boxes : [];
       if (list.some((b) => !validBox(b))) return res.status(400).json({ error: "A signature box is missing its position" });
       // An empty list means "no plan for this stage" — the card will ask when
@@ -1096,7 +1311,8 @@ router.post("/documents/:id/cc-remind", async (req, res, next) => {
   try {
     const d = await myDoc(req.user.id, req.params.id);
     if (!d) return res.status(404).json({ error: "Not found" });
-    const stage = await queryOne("SELECT * FROM ea_stages WHERE id = ?", [d.stage_id]);
+    const raw = await queryOne("SELECT * FROM ea_stages WHERE id = ?", [d.stage_id]);
+    const stage = applyRoute(raw, (await routeRows(d.id))[raw?.id]);
 
     // Everyone still owing a read on THIS card: the people its current CC
     // stage copied, and anyone it was sent to for review by hand. One button,
@@ -1149,21 +1365,25 @@ router.post("/documents/:id/move", async (req, res, next) => {
     if (!to || to.board_id !== d.board_id) return res.status(400).json({ error: "Choose a stage on this board" });
     if (to.id === d.stage_id) return res.status(400).json({ error: "The document is already there" });
     const from = await queryOne("SELECT * FROM ea_stages WHERE id = ?", [d.stage_id]);
+    // Both stages as THIS paper meets them.
+    const rows = await routeRows(d.id);
+    const fromHere = applyRoute(from, rows[from?.id]);
+    const toThere = applyRoute(to, rows[to.id]);
     const rq = await requestFor(d);
 
     // A signature stage still holds the card until it is signed. A CC stage
     // never does — being asked to read something is not a gate.
-    if (needsSignature(from) && isWaiting(rq)) {
+    if (needsSignature(fromHere) && isWaiting(rq)) {
       return res.status(409).json({ error: `Waiting for ${rq.signerName || "the signatory"} to sign` });
     }
     // The same hold, for a stage that asks someone to read and sign off, or to
     // approve. A card does not leave until they have.
-    if (waitsForHolder(from) && !(await holderSignedOff(d, from))) {
-      const who = await queryOne("SELECT name FROM users WHERE id = ?", [holderOf(from)]);
+    if (waitsForHolder(fromHere) && !(await holderSignedOff(d, fromHere))) {
+      const who = await queryOne("SELECT name FROM users WHERE id = ?", [holderOf(fromHere)]);
       return res.status(409).json({ error: `Waiting for ${who?.name || "the person named here"} at "${from.name}"` });
     }
 
-    const bad = await enterStage({ doc: d, from, to, boxes: parseBoxes(req.body?.boxes), actor: req.user });
+    const bad = await enterStage({ doc: d, from: fromHere, to: toThere, boxes: parseBoxes(req.body?.boxes), actor: req.user });
     if (bad) return res.status(bad.status).json({ error: bad.error });
     res.json({ document: await docOut(await queryOne("SELECT * FROM ea_documents WHERE id = ?", [d.id])) });
   } catch (e) { next(e); }
@@ -1177,7 +1397,8 @@ router.post("/documents/:id/send", async (req, res, next) => {
   try {
     const d = await myDoc(req.user.id, req.params.id);
     if (!d) return res.status(404).json({ error: "Not found" });
-    const stage = await queryOne("SELECT * FROM ea_stages WHERE id = ?", [d.stage_id]);
+    const raw = await queryOne("SELECT * FROM ea_stages WHERE id = ?", [d.stage_id]);
+    const stage = applyRoute(raw, (await routeRows(d.id))[raw?.id]);
     if (!needsSignature(stage)) return res.status(400).json({ error: `"${stage?.name}" does not ask for a signature — move the card to a stage that does` });
     const arrival = await arrivalIn(d);
     if (arrival?.request_id) {
@@ -1225,14 +1446,19 @@ router.post("/documents/:id/approve", async (req, res, next) => {
     // holds the card whatever anybody approves, so say so rather than offering
     // a move the move route would refuse.
     const stages = await boardStages(d.board_id);
-    const next = stages.find((s) => Number(s.position) > Number(stage.position)) || null;
+    const rows = await routeRows(d.id);
+    const next = stages.find((s) => Number(s.position) > Number(stage.position) && rows[s.id]?.action !== "skip") || null;
     const rq = await requestFor(d);
-    const held = needsSignature(stage) && isWaiting(rq);
+    const here = applyRoute(stage, rows[stage.id]);
+    let heldBy = needsSignature(here) && isWaiting(rq) ? (rq.signerName || "the signatory") : null;
+    if (!heldBy && waitsForHolder(here) && !(await holderSignedOff(d, here))) {
+      heldBy = (await queryOne("SELECT name FROM users WHERE id = ?", [holderOf(here)]))?.name || "the person named here";
+    }
     res.json({
       document: await docOut(await queryOne("SELECT * FROM ea_documents WHERE id = ?", [d.id])),
       approvedAt: at,
-      nextStage: next ? { id: next.id, name: next.name, kind: kindOf(next) } : null,
-      heldBy: held ? (rq.signerName || "the signatory") : null,
+      nextStage: next ? { id: next.id, name: next.name, kind: kindOf(applyRoute(next, rows[next.id])) } : null,
+      heldBy,
     });
   } catch (e) { next(e); }
 });
