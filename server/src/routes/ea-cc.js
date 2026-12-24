@@ -18,7 +18,7 @@ import { Router } from "express";
 import { query, queryOne, execute } from "../db.js";
 import { authRequired } from "../auth.js";
 import { deploymentOrg } from "../org.js";
-import { currentBytes } from "./ea-flow.js";
+import { currentBytes, advanceIfDone } from "./ea-flow.js";
 import { kindForAction, effectiveStage } from "../eaRoute.js";
 
 const router = Router();
@@ -100,6 +100,9 @@ router.post("/:id/signoff", async (req, res, next) => {
          ON DUPLICATE KEY UPDATE approved_at = VALUES(approved_at), approved_by = VALUES(approved_by)`,
         ["eaa_" + Date.now().toString(36) + Math.random().toString(36).slice(2, 8), n.document_id, n.stage_id, at, req.user.id]);
     }
+    // Their answer may be what this stage was waiting for: move the card on now
+    // rather than at the next scheduler tick (owner, 2026-12-24).
+    advanceIfDone(n.document_id).catch((e) => console.error("[ea-advance]", e.message));
     res.json({ ok: true, signedOffAt: at, stamped: kind === "approval" });
   } catch (e) { next(e); }
 });
@@ -117,6 +120,7 @@ router.get("/:id/file", async (req, res, next) => {
     // report say "seen" rather than only "sent".
     if (!n.viewed_at) {
       await execute("UPDATE ea_cc_notices SET viewed_at = ? WHERE id = ?", [Date.now(), n.id]);
+      advanceIfDone(d.id).catch((e) => console.error("[ea-advance]", e.message)); // the last reader may be this one
     }
     const { bytes } = await currentBytes(d);
     res.setHeader("Content-Type", d.file_type === "pdf" ? "application/pdf" : "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet");
@@ -132,7 +136,10 @@ router.post("/:id/seen", async (req, res, next) => {
   try {
     const n = await noticeFor(req.user.id, req.params.id);
     if (!n) return res.status(404).json({ error: "Not found" });
-    if (!n.viewed_at) await execute("UPDATE ea_cc_notices SET viewed_at = ? WHERE id = ?", [Date.now(), n.id]);
+    if (!n.viewed_at) {
+      await execute("UPDATE ea_cc_notices SET viewed_at = ? WHERE id = ?", [Date.now(), n.id]);
+      advanceIfDone(n.document_id).catch((e) => console.error("[ea-advance]", e.message));
+    }
     res.json({ ok: true });
   } catch (e) { next(e); }
 });

@@ -20,7 +20,7 @@
 // ============================================================
 import { Router } from "express";
 import multer from "multer";
-import { query, queryOne, execute } from "../db.js";
+import { query, queryOne, execute, hydrateUser } from "../db.js";
 import { authRequired, requireRole, SIGNER_ROLES } from "../auth.js";
 import { deploymentOrg } from "../org.js";
 import { readStored, writeStored, deleteStored } from "../filestore.js";
@@ -416,7 +416,7 @@ async function noticeCc({ doc, stage, person, at, source = "stage", notify = tru
     await execute(
       `INSERT INTO ea_cc_notices (id, document_id, stage_id, user_id, notified_at, viewed_at, source)
        VALUES (?, ?, ?, ?, ?, NULL, 'stage')
-       ON DUPLICATE KEY UPDATE notified_at = VALUES(notified_at), viewed_at = NULL`,
+       ON DUPLICATE KEY UPDATE notified_at = VALUES(notified_at), viewed_at = NULL, signed_off_at = NULL`,
       [uid("eacc"), doc.id, stage.id, person.id, at]);
   }
   if (!notify) return;
@@ -824,6 +824,17 @@ router.post("/boards/:id/documents", upload.single("file"), async (req, res, nex
     const wanted = String(req.body?.stageId || "").trim();
     const landing = wanted ? stages.find((s) => s.id === wanted) : first;
     if (!landing) return res.status(400).json({ error: "Choose a stage on this board" });
+    // Filed straight into a signature stage IS sending it, and from there it
+    // moves on by itself — so every later signatory needs a box, which a paper
+    // that does not exist yet cannot have. File it earlier and place them all.
+    if (needsSignature(landing)) {
+      const upBoxes = parseBoxes(req.body?.boxes);
+      const later = await stagesWithoutBoxes({}, stages, {}, Number(landing.position), upBoxes.length ? { [landing.id]: upBoxes } : {});
+      const missing = await missingBoxesError(later.filter((s) => s.id !== landing.id));
+      if (missing) {
+        return res.status(400).json({ error: `${missing.replace(/ — open "Boxes".*$/, "")} — file it into an earlier stage, place every box under "Boxes", then send it.` });
+      }
+    }
     const file = req.file;
     if (!file) return res.status(400).json({ error: "file is required" });
     const tooBig = uploadSizeError(file);
@@ -1119,6 +1130,122 @@ async function enterStage({ doc, from, to, boxes, actor, at }) {
   return null;
 }
 
+// ---------- every box placed before the card goes ----------
+// The card moves on by itself (below), so it must never arrive at a signature
+// stage with nowhere to put the signature. Owner, 2026-12-24: the assistant
+// cannot send it on until every signatory still ahead has a box.
+// `fromPos`: the first stage that counts. `extra`: boxes handed in with this
+// very request, keyed by stage id (a move's own boxes count for its target).
+async function stagesWithoutBoxes(d, stages, rows, fromPos, extra = {}) {
+  const planned = plannedBoxesFor(d);
+  const has = (id) => (Array.isArray(extra[id]) && extra[id].length) || (Array.isArray(planned[id]) && planned[id].length);
+  return stages
+    .filter((s) => Number(s.position) >= fromPos)
+    .map((s) => applyRoute(s, rows[s.id]))
+    .filter((s) => needsSignature(s) && !has(s.id));
+}
+
+async function missingBoxesError(list) {
+  if (!list.length) return null;
+  const names = [];
+  for (const s of list) {
+    const u = s.signer_id ? await queryOne("SELECT name FROM users WHERE id = ?", [s.signer_id]) : null;
+    names.push(u?.name || s.name);
+  }
+  const who = names.length === 1 ? names[0] : `${names.slice(0, -1).join(", ")} and ${names.at(-1)}`;
+  return `Place the signature box for ${who} first — open "Boxes" on the card. Every signatory needs a box before it is sent, because the card now moves on by itself.`;
+}
+
+// ---------- moving on by itself ----------
+// Owner, 2026-12-24: "the document should be moved once that action for that
+// particular stage is completed". A stage is complete when:
+//   Signs    — this visit's signature request is fully signed (approved);
+//   Concern  — the named person gave their concern on this visit;
+//   Approves — the named person approved on this visit;
+//   Reads    — everyone shown it on this visit has opened it.
+// A stage nobody acts on ("a step on the way", or an approval naming nobody)
+// is never complete: the card waits there for the assistant (owner's choice).
+// "This visit" matters: a card moved back to a stage asks again, and an answer
+// from the earlier visit must not wave it straight through.
+async function stageDone(d, stage) {
+  if (!stage || stage.skip) return false;
+  const since = Number(d.entered_stage_at) || 0;
+  if (needsSignature(stage)) {
+    const arrival = await arrivalIn(d);
+    if (!arrival?.request_id) return false;
+    const rq = await queryOne("SELECT status FROM requests WHERE id = ?", [arrival.request_id]);
+    return rq?.status === "approved";
+  }
+  if (waitsForHolder(stage)) {
+    const n = await queryOne(
+      "SELECT signed_off_at FROM ea_cc_notices WHERE document_id = ? AND stage_id = ? AND user_id = ? AND source = 'stage'",
+      [d.id, stage.id, holderOf(stage)]);
+    return !!n?.signed_off_at && Number(n.signed_off_at) >= since;
+  }
+  if (isCc(stage)) {
+    const r = await queryOne(
+      `SELECT COUNT(*) AS asked, SUM(viewed_at IS NOT NULL) AS seen FROM ea_cc_notices
+        WHERE document_id = ? AND stage_id = ? AND source = 'stage' AND notified_at >= ?`,
+      [d.id, stage.id, since]);
+    return Number(r?.asked) > 0 && Number(r.seen) === Number(r.asked);
+  }
+  return false;
+}
+
+async function advanceOnce(docId) {
+  const d = await queryOne("SELECT * FROM ea_documents WHERE id = ?", [docId]);
+  if (!d || d.completed_at) return null;
+  const stages = await boardStages(d.board_id);
+  const rows = await routeRows(d.id);
+  const i = stages.findIndex((s) => s.id === d.stage_id);
+  if (i < 0 || i === stages.length - 1) return null;
+  const here = applyRoute(stages[i], rows[stages[i].id]);
+  if (!(await stageDone(d, here))) return null;
+  // The next stage this paper actually visits: skipped ones are passed over
+  // (and recorded as skipped by enterStage).
+  const nextRaw = stages.slice(i + 1).find((s) => rows[s.id]?.action !== "skip");
+  if (!nextRaw) return null;
+  const next = applyRoute(nextRaw, rows[nextRaw.id]);
+  // Sending is refused without every box, but a stage can be set to "Signs"
+  // after the card left. Then it waits here for the assistant to place one.
+  if ((await stagesWithoutBoxes(d, [nextRaw], rows, -Infinity)).length) return { waiting: "box", stageId: next.id };
+  // The assistant who owns the board is who asks the next signatory, exactly
+  // as when they move the card by hand.
+  const owner = await queryOne(
+    "SELECT u.* FROM ea_boards b JOIN users u ON u.id = b.owner_id WHERE b.id = ? AND u.active = 1", [d.board_id]);
+  if (!owner) return null;
+  const bad = await enterStage({ doc: d, from: here, to: next, boxes: null, actor: await hydrateUser(owner) });
+  if (bad) {
+    console.warn(`[ea-advance] ${d.id} stays at "${here.name}": ${bad.error}`);
+    return { waiting: "error", error: bad.error };
+  }
+  console.log(`[ea-advance] ${d.id} "${here.name}" done -> "${next.name}"`);
+  return { moved: next.id };
+}
+
+// One at a time per card: the reader's click and the scheduler's sweep can
+// arrive together, and two of them must not both move it.
+const advancing = new Map();
+export function advanceIfDone(docId) {
+  if (deploymentOrg() !== "hqhb" || !docId) return Promise.resolve(null);
+  const prev = advancing.get(docId) || Promise.resolve();
+  const run = prev.catch(() => {}).then(() => advanceOnce(docId));
+  const tail = run.catch(() => {}).finally(() => { if (advancing.get(docId) === tail) advancing.delete(docId); });
+  advancing.set(docId, tail);
+  return run;
+}
+
+// Every unfinished card — run by the scheduler, so a signature finished by any
+// route (the signing screen, an email link, the 1-hour window closing) moves
+// the card within a tick, and cards already complete at release move too.
+export async function advanceAllDone() {
+  if (deploymentOrg() !== "hqhb") return;
+  const docs = await query("SELECT id FROM ea_documents WHERE completed_at IS NULL");
+  for (const { id } of docs) {
+    try { await advanceIfDone(id); } catch (e) { console.error("[ea-advance]", id, e.message); }
+  }
+}
+
 // ---------- a route for each document ----------
 // GET: every stage as this paper will meet it.
 router.get("/documents/:id/route", async (req, res, next) => {
@@ -1383,7 +1510,18 @@ router.post("/documents/:id/move", async (req, res, next) => {
       return res.status(409).json({ error: `Waiting for ${who?.name || "the person named here"} at "${from.name}"` });
     }
 
-    const bad = await enterStage({ doc: d, from: fromHere, to: toThere, boxes: parseBoxes(req.body?.boxes), actor: req.user });
+    // Forward means it is on its way, and from here it moves on by itself, so
+    // every signatory from the target onward needs a box first. Going back is
+    // revisiting and is never blocked.
+    const boxes = parseBoxes(req.body?.boxes);
+    if (Number(to.position) > Number(from?.position ?? -Infinity)) {
+      const stages = await boardStages(d.board_id);
+      const missing = await missingBoxesError(
+        await stagesWithoutBoxes(d, stages, rows, Number(to.position), boxes.length ? { [to.id]: boxes } : {}));
+      if (missing) return res.status(400).json({ error: missing });
+    }
+
+    const bad = await enterStage({ doc: d, from: fromHere, to: toThere, boxes, actor: req.user });
     if (bad) return res.status(bad.status).json({ error: bad.error });
     res.json({ document: await docOut(await queryOne("SELECT * FROM ea_documents WHERE id = ?", [d.id])) });
   } catch (e) { next(e); }
@@ -1398,7 +1536,8 @@ router.post("/documents/:id/send", async (req, res, next) => {
     const d = await myDoc(req.user.id, req.params.id);
     if (!d) return res.status(404).json({ error: "Not found" });
     const raw = await queryOne("SELECT * FROM ea_stages WHERE id = ?", [d.stage_id]);
-    const stage = applyRoute(raw, (await routeRows(d.id))[raw?.id]);
+    const rows = await routeRows(d.id);
+    const stage = applyRoute(raw, rows[raw?.id]);
     if (!needsSignature(stage)) return res.status(400).json({ error: `"${stage?.name}" does not ask for a signature — move the card to a stage that does` });
     const arrival = await arrivalIn(d);
     if (arrival?.request_id) {
@@ -1408,7 +1547,13 @@ router.post("/documents/:id/send", async (req, res, next) => {
         return res.status(409).json({ error: isWaiting(rq) ? `Already sent — waiting for ${rq.signerName || "the signatory"} to sign` : "Already signed at this stage" });
       }
     }
-    const r = await raiseSignature({ doc: d, to: stage, boxes: parseBoxes(req.body?.boxes), actor: req.user });
+    // Every signatory from here on needs a box: after this one signs, the card
+    // moves on by itself.
+    const sendBoxes = parseBoxes(req.body?.boxes);
+    const missing = await missingBoxesError(await stagesWithoutBoxes(
+      d, await boardStages(d.board_id), rows, Number(raw.position), sendBoxes.length ? { [raw.id]: sendBoxes } : {}));
+    if (missing) return res.status(400).json({ error: missing });
+    const r = await raiseSignature({ doc: d, to: stage, boxes: sendBoxes, actor: req.user });
     if (!r.raised) return res.status(r.status).json({ error: r.error });
     await execute("UPDATE ea_documents SET request_id = ? WHERE id = ?", [r.raised.id, d.id]);
     // Recorded on the arrival, so this visit now counts as asked.
