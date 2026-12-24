@@ -191,6 +191,14 @@ export function PlanSignatures({ doc, stages, executives, onSaved, onStagesChang
       ? ((!doc.request || doc.request.status === "rejected") && here.signer ? { send: true, stage: here } : null)
       : (() => { const next = ordered.slice(hereIdx + 1).find((s) => kindOf(s) === "signature" && s.signer); return next ? { moveTo: next, stage: next } : null; })();
 
+  // Once sent, the card moves on by itself after each stage is done, so every
+  // signatory from the send target onward needs a box first (owner,
+  // 2026-12-24). The server refuses too; this says so before the click.
+  const targetIdx = sendTarget ? ordered.findIndex((s) => s.id === sendTarget.stage.id) : -1;
+  const stillNeedBox = targetIdx < 0 ? []
+    : ordered.slice(targetIdx).filter((s) => kindOf(s) === "signature" && !(byStage[s.id] || []).length);
+  const needNames = stillNeedBox.map((s) => s.signer?.name || s.name);
+
   const save = async (andSend) => {
     if (busy || savingStage) return;
     setBusy(true); setErr(null);
@@ -370,19 +378,25 @@ export function PlanSignatures({ doc, stages, executives, onSaved, onStagesChang
             otherwise be out of sight until you scrolled past the document. */}
         <div className="sticky -bottom-6 -mx-6 -mb-6 px-6 py-3 flex items-center justify-between gap-3 flex-wrap"
           style={{ backgroundColor: "var(--c-cream)", borderTop: "1px solid var(--c-ink-10)" }}>
-          <div className="text-xs opacity-60">
-            {placed} of {signatureStages.length} {signatureStages.length === 1 ? "signatory" : "signatories"} placed
-            {/* A stage left empty is not an error — it will ask when the card
-                gets there, exactly as it does today. */}
-            {placed < signatureStages.length && " · the rest will be asked for when the card reaches them"}
+          <div className="text-xs">
+            <span className="opacity-60">
+              {placed} of {signatureStages.length} {signatureStages.length === 1 ? "signatory" : "signatories"} placed
+              {" · the card moves on by itself as each stage is done"}
+            </span>
+            {sendTarget && needNames.length > 0 && (
+              <div className="mt-0.5" style={{ color: "var(--c-rust)" }}>
+                Place a box for {needNames.join(", ")} to send it
+              </div>
+            )}
           </div>
           <div className="flex gap-2 flex-wrap">
             <button className="btn-ghost" onClick={onClose}>Close</button>
             {sendTarget ? (
               <>
                 <button className="btn-ghost" disabled={busy || !!savingStage} onClick={() => save(false)}>Save only</button>
-                <button className="btn-gold" disabled={busy || !!savingStage} onClick={() => save(true)}
-                  title={`Puts it in ${sendTarget.stage.signer?.name}'s queue and emails them`}>
+                <button className="btn-gold" disabled={busy || !!savingStage || needNames.length > 0} onClick={() => save(true)}
+                  title={needNames.length ? `Every signatory needs a box first: ${needNames.join(", ")}`
+                    : `Puts it in ${sendTarget.stage.signer?.name}'s queue and emails them`}>
                   <Send size={14} /> {busy ? "Sending…" : `Save and send to ${sendTarget.stage.signer?.name}`}
                 </button>
               </>

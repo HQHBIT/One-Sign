@@ -1,6 +1,7 @@
 import { query, execute, queryOne } from "./db.js";
 import { notifyUser } from "./notify.js";
 import { notifyRouteOfCompletion } from "./workflowComplete.js";
+import { advanceAllDone } from "./routes/ea-flow.js";
 
 const WINDOW_MS = parseInt(process.env.APPROVAL_WINDOW_MS || "3600000", 10);
 
@@ -38,5 +39,10 @@ async function tick() {
 export function startScheduler() {
   setInterval(() => { tick().catch(e => console.error("[scheduler]", e)); }, 30_000);
   tick().catch(e => console.error("[scheduler]", e));
+  // Document flow (HQHB): a card whose stage is complete moves on by itself —
+  // signed, concern given, approved, or read by everyone (owner, 2026-12-24).
+  // The first sweep, at start-up, also moves cards that were already complete.
+  setInterval(() => { advanceAllDone().catch(e => console.error("[ea-advance]", e)); }, 30_000);
+  advanceAllDone().catch(e => console.error("[ea-advance]", e));
   console.log(`[scheduler] Running. Approval window: ${WINDOW_MS / 1000}s`);
 }
