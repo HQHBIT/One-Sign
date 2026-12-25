@@ -117,6 +117,11 @@ try {
   const so = await call(EXEC, "POST", `/api/ea-cc/${d1.id}/signoff`, {});
   const soBody = await j(so);
   ck(so.status === 200 && soBody.stamped === false, "the holder signs off, and a review stamps nothing");
+  // ...and the card moves on by itself (owner, 2026-12-24) to the held approval,
+  // where the same Executive approves; it then stops at the unheld approval.
+  ck(soBody.movedTo === "Quietly approved", `answered, the card moves on by itself (to ${soBody.movedTo})`);
+  const ap = await j(await call(EXEC, "POST", `/api/ea-cc/${d1.id}/signoff`, {}));
+  ck(ap.stamped === true && ap.movedTo === "Auto approved", `approved, it moves on again (to ${ap.movedTo})`);
 
   const moved = await call(EA, "POST", `/api/ea-flow/documents/${d1.id}/move`, { toStageId: first.id });
   ck(moved.status === 200, `once answered the card moves (got ${moved.status})`);
@@ -159,7 +164,8 @@ try {
   // Filed into the first stage (a review) — tells nobody in management yet.
   const mgmtEarly = await queryOne("SELECT COUNT(*) AS n FROM ea_cc_notices WHERE document_id = ? AND source = 'completion'", [d4.id]);
   ck(Number(mgmtEarly.n) === 0 && mailsBefore >= 0, "arriving at an ordinary stage tells nobody in management");
-  await call(EXEC, "POST", `/api/ea-cc/${d4.id}/signoff`, {});
+  await call(EXEC, "POST", `/api/ea-cc/${d4.id}/signoff`, {}); // concern → moves on to the held approval
+  await call(EXEC, "POST", `/api/ea-cc/${d4.id}/signoff`, {}); // approval → stops at the unheld approval
   const mv = await call(EA, "POST", `/api/ea-flow/documents/${d4.id}/move`, { toStageId: fin.id });
   ck(mv.status === 200, `the card moves to the last stage (got ${mv.status})`);
 

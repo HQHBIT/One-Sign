@@ -23,6 +23,17 @@ import { kindForAction, effectiveStage } from "../eaRoute.js";
 
 const router = Router();
 
+// Move the card on if this answer finished its stage, and say where it went —
+// awaited, so the reader's list (reloaded straight after) already shows what
+// the next stage asks of them (owner, 2026-12-24).
+async function moveOnAndName(documentId) {
+  try {
+    const moved = await advanceIfDone(documentId);
+    if (!moved?.moved) return null;
+    return (await queryOne("SELECT name FROM ea_stages WHERE id = ?", [moved.moved]))?.name || null;
+  } catch (e) { console.error("[ea-advance]", e.message); return null; }
+}
+
 // Same gate as the flow itself: on any other deployment these routes do not
 // exist, rather than existing and refusing.
 const hqhbOnly = (req, res, next) => (deploymentOrg() === "hqhb" ? next() : res.status(404).end());
@@ -51,8 +62,37 @@ router.get("/", async (req, res, next) => {
          JOIN users        u ON u.id = b.owner_id
         WHERE n.user_id = ?
         ORDER BY n.notified_at DESC`, [req.user.id]);
+    // The signatures a document flow asked of this person. They are ordinary
+    // requests (signed in the usual review drawer), but the Executive's
+    // Document flow tab lists them beside the reads, concerns and approvals,
+    // so everything sent through the flow is in one place (owner, 2026-12-24).
+    const signs = await query(
+      `SELECT DISTINCT m.request_id, m.document_id, m.moved_at, r.status AS request_status, r.created_at AS asked_at,
+              sg.status AS my_status, sg.signed_at,
+              d.title, d.file_name, d.file_type, s.name AS stage_name, b.name AS board_name, u.name AS from_name
+         FROM ea_movements m
+         JOIN requests r              ON r.id = m.request_id
+         JOIN request_steps st        ON st.request_id = r.id
+         JOIN request_step_signers sg ON sg.step_id = st.id AND sg.user_id = ?
+         JOIN ea_documents d          ON d.id = m.document_id
+         LEFT JOIN ea_stages s        ON s.id = m.to_stage_id
+         JOIN ea_boards b             ON b.id = d.board_id
+         JOIN users u                 ON u.id = b.owner_id
+        WHERE m.request_id IS NOT NULL AND r.status <> 'withdrawn'
+        ORDER BY r.created_at DESC`, [req.user.id]);
     res.json({
+      signatures: signs.map((r) => ({
+        key: `sign:${r.request_id}`, id: r.document_id, requestId: r.request_id,
+        title: r.title, fileName: r.file_name, fileType: r.file_type,
+        stageName: r.stage_name, boardName: r.board_name, fromName: r.from_name,
+        notifiedAt: Number(r.asked_at || r.moved_at),
+        requestStatus: r.request_status,
+        // Waiting on me: the request is still out and my own line is unsigned.
+        waitingOnMe: r.request_status === "pending" && r.my_status === "pending",
+        signedAt: r.signed_at ? Number(r.signed_at) : null,
+      })),
       documents: rows.map((r) => ({
+        key: `notice:${r.id}`,
         id: r.document_id, title: r.title, fileName: r.file_name, fileType: r.file_type,
         // A one-off review says so rather than naming a step it never had.
         stageName: r.source === "adhoc" ? "Sent for review"
@@ -102,8 +142,10 @@ router.post("/:id/signoff", async (req, res, next) => {
     }
     // Their answer may be what this stage was waiting for: move the card on now
     // rather than at the next scheduler tick (owner, 2026-12-24).
-    advanceIfDone(n.document_id).catch((e) => console.error("[ea-advance]", e.message));
-    res.json({ ok: true, signedOffAt: at, stamped: kind === "approval" });
+    // Awaited, so the reply can say where it went: "Concern given — moved to
+    // Taha BS" is what tells the reviewer the stage really did move.
+    const movedTo = await moveOnAndName(n.document_id);
+    res.json({ ok: true, signedOffAt: at, stamped: kind === "approval", movedTo });
   } catch (e) { next(e); }
 });
 
@@ -120,7 +162,7 @@ router.get("/:id/file", async (req, res, next) => {
     // report say "seen" rather than only "sent".
     if (!n.viewed_at) {
       await execute("UPDATE ea_cc_notices SET viewed_at = ? WHERE id = ?", [Date.now(), n.id]);
-      advanceIfDone(d.id).catch((e) => console.error("[ea-advance]", e.message)); // the last reader may be this one
+      await moveOnAndName(d.id); // the last reader may be this one
     }
     const { bytes } = await currentBytes(d);
     res.setHeader("Content-Type", d.file_type === "pdf" ? "application/pdf" : "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet");
@@ -136,11 +178,12 @@ router.post("/:id/seen", async (req, res, next) => {
   try {
     const n = await noticeFor(req.user.id, req.params.id);
     if (!n) return res.status(404).json({ error: "Not found" });
+    let movedTo = null;
     if (!n.viewed_at) {
       await execute("UPDATE ea_cc_notices SET viewed_at = ? WHERE id = ?", [Date.now(), n.id]);
-      advanceIfDone(n.document_id).catch((e) => console.error("[ea-advance]", e.message));
+      movedTo = await moveOnAndName(n.document_id);
     }
-    res.json({ ok: true });
+    res.json({ ok: true, movedTo });
   } catch (e) { next(e); }
 });
 

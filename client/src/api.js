@@ -460,6 +460,9 @@ export const api = {
   // A separate API from ea-flow: the reader is an executive or approver, never
   // the assistant whose board it came from.
   ccForMe() { return this.fetch("/api/ea-cc").then(r => r.documents); },
+  // The Executive's Document flow tab: the asks above PLUS the signatures the
+  // flow requested of them, so everything sent through it is in one place.
+  docFlowForMe() { return this.fetch("/api/ea-cc").then(r => ({ notices: r.documents || [], signatures: r.signatures || [] })); },
   async ccFileUrl(id) {
     const res = await this.fetch(`/api/ea-cc/${id}/file`, { raw: true });
     return URL.createObjectURL(await res.blob());
