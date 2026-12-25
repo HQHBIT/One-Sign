@@ -27,7 +27,7 @@ import { readStored, writeStored, deleteStored } from "../filestore.js";
 import { raiseDirectRequest, DirectRequestError } from "./requests.js";
 import { UPLOAD_CEILING_BYTES, uploadSizeError } from "../uploadLimits.js";
 import { sendEmail } from "../email.js";
-import { MAX_ATTACH_BYTES } from "../workflowComplete.js";
+import { MAX_ATTACH_BYTES, onRequestFinalised } from "../workflowComplete.js";
 import { ROUTE_ACTIONS, applyRoute, routeRows, defaultAction, parsePeople } from "../eaRoute.js";
 
 const router = Router();
@@ -1042,6 +1042,10 @@ async function raiseSignature({ doc, to, boxes, actor }) {
       ext, fileType: doc.file_type, note: doc.note || "",
       signers: [{ userId: signer.id, boxes: list.map((b) => ({ page: Number(b.page) || 1, x: b.x, y: b.y, w: b.w, h: b.h })), dateFields: [] }],
       requestType: "document",
+      // Final the moment they sign: the card moves on as soon as its stage is
+      // done, and a 1-hour window would hold it there for an hour (owner,
+      // 2026-12-24: "documents flowing upon completion of the tasks").
+      instantApproval: 1,
       retain: false, // the card keeps reading this request's signed copy
     });
     return { raised };
@@ -1234,6 +1238,13 @@ export function advanceIfDone(docId) {
   advancing.set(docId, tail);
   return run;
 }
+
+// A signature finished anywhere moves its card on at once; the sweep below is
+// the safety net.
+onRequestFinalised.add(async (requestId) => {
+  const docs = await query("SELECT id FROM ea_documents WHERE request_id = ? AND completed_at IS NULL", [requestId]);
+  for (const { id } of docs) await advanceIfDone(id);
+});
 
 // Every unfinished card — run by the scheduler, so a signature finished by any
 // route (the signing screen, an email link, the 1-hour window closing) moves

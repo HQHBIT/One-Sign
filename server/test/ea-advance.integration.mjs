@@ -113,10 +113,23 @@ try {
   ck(r.status === 200 && (await doc(P.id)).request_id, `with every box placed it is sent to Finance (${r.status})`);
 
   // ---------- Signs ----------
+  const flowOf = async (id) => j(await call(id, "GET", "/api/ea-cc"));
+  let cfo = await flowOf(CFO);
+  let mine = (cfo.signatures || []).find((x) => x.id === P.id);
+  ck(mine?.waitingOnMe === true && mine.stageName === "Finance" && mine.requestId === (await doc(P.id)).request_id,
+    "the CFO's Document flow lists the signature, waiting on them, at Finance");
+  ck(Number((await queryOne("SELECT instant_approval FROM requests WHERE id = ?", [(await doc(P.id)).request_id]))?.instant_approval) === 1,
+    "a flow signature is final the moment it is signed (no 1-hour hold)");
+  ck(!((await flowOf(CEO)).signatures || []).some((x) => x.id === P.id), "nobody else sees that signature");
   ck((await advanceIfDone(P.id)) === null && (await stageOf(P.id)) === FIN.id, "not signed yet: it stays at Finance");
   await sign(P.id);
   b = await advanceIfDone(P.id);
   ck(b?.moved === LEGAL.id && (await stageOf(P.id)) === LEGAL.id, "signed: it moves on to Legal by itself");
+  cfo = await flowOf(CFO);
+  mine = (cfo.signatures || []).find((x) => x.id === P.id);
+  ck(mine && mine.waitingOnMe === false && mine.requestStatus === "approved", "signed: no longer waiting on the CFO, kept as done");
+  const ceoRead = ((await flowOf(CEO)).documents || []).find((x) => x.id === P.id);
+  ck(ceoRead?.asks === "cc" && !ceoRead.viewedAt && /^notice:/.test(ceoRead.key || ""), "the CEO's Document flow lists it to read");
   const notice = await queryOne("SELECT viewed_at FROM ea_cc_notices WHERE document_id = ? AND stage_id = ? AND user_id = ?", [P.id, LEGAL.id, CEO]);
   ck(notice && !notice.viewed_at, "arriving at Legal shows it to the CEO");
   const mv = await queryOne("SELECT moved_by FROM ea_movements WHERE document_id = ? AND to_stage_id = ? ORDER BY moved_at DESC LIMIT 1", [P.id, LEGAL.id]);
@@ -128,8 +141,11 @@ try {
   ck(r.ok && await settlesAt(P.id, REVIEW.id), "the last reader opening it moves it to Review straight away");
 
   // ---------- Concern ----------
+  const depAsk = ((await flowOf(DEP)).documents || []).find((x) => x.id === P.id);
+  ck(depAsk?.asks === "review" && !depAsk.signedOffAt, "the Deputy's Document flow asks for their concern");
   r = await call(DEP, "POST", `/api/ea-cc/${P.id}/signoff`, {});
-  ck(r.ok && await settlesAt(P.id, APPR.id), "concern given: it moves to Sign-off");
+  b = await j(r);
+  ck(r.ok && b.movedTo === "Sign-off" && (await stageOf(P.id)) === APPR.id, `concern given: it moves to Sign-off and says so (${b.movedTo})`);
 
   // ---------- Approves ----------
   r = await call(CFO, "POST", `/api/ea-cc/${P.id}/signoff`, {});

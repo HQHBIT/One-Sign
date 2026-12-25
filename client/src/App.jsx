@@ -1969,10 +1969,17 @@ function ApproverView(props) {
   // from everything else on this screen, because these are not requests —
   // nobody is being asked to sign one. The route 404s outside HQHB, so a
   // failure is silence rather than an error shown to someone it cannot concern.
-  const [forInfo, setForInfo] = useState([]);
-  const loadForInfo = () => api.ccForMe().then(setForInfo).catch(() => setForInfo([]));
-  useEffect(() => { loadForInfo(); }, [user.id]);
-  const unopenedForInfo = forInfo.filter(d => !d.viewedAt).length;
+  // Owner, 2026-12-24: everything sent through the document flow appears in
+  // ONE "Document flow" tab for every Executive — signatures as well as reads,
+  // concerns and approvals — and is acted on from there.
+  const [flow, setFlow] = useState({ notices: [], signatures: [] });
+  const loadFlow = () => api.docFlowForMe().then(setFlow).catch(() => setFlow({ notices: [], signatures: [] }));
+  // Reloaded on coming back to the home screen too: signing happens in the
+  // review drawer, and the tab should not still say "waiting on you".
+  useEffect(() => { loadFlow(); }, [user.id, tab, requests]);
+  const flowWaiting = flowWaitingCount(flow);
+  const flowAny = flow.notices.length + flow.signatures.length;
+  const showFlowTile = (user.role === "executive" && user.orgId === "hqhb") || flowAny > 0;
   // WAQF: documents this signer signed (or holds authority for) that were sent
   // for Shz Saab approval. The HOD always has the tile; anyone else gets it once
   // there is something to show. Asked only on WAQF, where the route exists.
@@ -2019,7 +2026,7 @@ function ApproverView(props) {
   if (tab === "rejected") return <ApproverRejected {...props} items={rejected} back={() => setTab("home")} />;
   if (tab === "authority") return <ApproverAuthority {...props} back={() => setTab("home")} />;
   if (tab === "shz-hod") return <HodDashboard user={user} users={users} teams={teams} notify={notify} back={() => setTab("home")} />;
-  if (tab === "for-info") return <ForInformationList items={forInfo} notify={notify} onChanged={loadForInfo} back={() => setTab("home")} />;
+  if (tab === "doc-flow") return <DocumentFlowList flow={flow} notify={notify} onChanged={loadFlow} openRequest={props.openRequest} back={() => setTab("home")} />;
   if (connectedTab(tab)) return <HrmsDocumentsList items={hrmsDocs} system={connectedTab(tab)} onOpen={props.openRequest} back={() => setTab("home")} />;
 
   const tiles = [
@@ -2030,7 +2037,7 @@ function ApproverView(props) {
         : []),
     // Only when something has actually been shared — an empty tile on every
     // signer's home would be noise on the deployments that never use CC stages.
-    ...(forInfo.length ? [{ key: "for-info", icon: Eye, title: "For your information", desc: "Documents shared with you to read. No signature needed.", badge: unopenedForInfo, color: "var(--c-gold)" }] : []),
+    ...(showFlowTile ? [{ key: "doc-flow", icon: GitMerge, title: "Document flow", desc: "Everything an assistant's document flow sends you — sign, give concern, approve or read it here.", badge: flowWaiting, color: "var(--c-gold)" }] : []),
     { key: "pending", icon: Stamp, title: "Pending approvals", desc: "Review and sign documents requiring your authority.", badge: pending.length + pendingApproved.length, color: "var(--c-gold)" },
     ...hrmsTiles(hrmsDocs),
     { key: "new", icon: FilePlus, title: "Make a new request", desc: "Upload a document, pick the type, place the signature boxes.", color: "var(--c-gold)" },
@@ -2094,92 +2101,158 @@ function ApproverView(props) {
 
 // Requestor-facing list of direct requests waiting for THIS user's signature.
 // Reuses the role-agnostic ApproveDrawer for the actual review + sign.
-// Documents a CC stage shared with this person to READ. Everything else on
-// this screen is a request waiting on them; these are not, and the screen says
-// so plainly — the whole point of a CC stage is that nobody is blocked on it.
+// ============================================================
+//   DOCUMENT FLOW — the Executive's side (HQHB)
+// ============================================================
+// Owner, 2026-12-24: "whatever is sent through the document flow should appear
+// inside the Document Flow Tab for all the Executives and inside that whatever
+// action is required, review approve or signature should be done".
 //
-// Opening one marks it seen on the server, which is what lets the assistant's
-// report say "seen" rather than only "sent". "Mark as read" exists for the
-// person who has already read the paper on someone's desk.
-function ForInformationList({ items, notify, onChanged, back }) {
-  const [busyId, setBusyId] = useState(null);
-  const unopened = items.filter(d => !d.viewedAt).length;
+// One list, two parts: what is waiting on this person now, and everything else
+// the flow has sent them. Each row says what the stage asks — Sign, Give
+// concern, Approve or Read — and offers exactly that:
+//   Sign            → the usual review drawer (the same request as anywhere else)
+//   Concern/Approve → one click; the card then moves on by itself, and the
+//                     reply says where it went
+//   Read            → opening it is reading it; "Mark as read" for a paper
+//                     already seen on someone's desk
+// A card waits at a stage until its person acts, then moves on to the next
+// stage — where the next Executive is asked in turn.
+const FLOW_ASK = {
+  sign: { label: "Signature", Icon: PenTool },
+  review: { label: "Concern", Icon: MessageSquare },
+  approval: { label: "Approval", Icon: Stamp },
+  cc: { label: "To read", Icon: Eye },
+};
 
-  const openDoc = async (d) => {
-    setBusyId(d.id);
+function flowRows({ notices = [], signatures = [] }) {
+  const rows = [
+    ...signatures.map(s => ({
+      ...s, ask: "sign",
+      waiting: s.waitingOnMe,
+      doneLabel: s.requestStatus === "rejected" ? "Rejected"
+        : s.signedAt ? `Signed ${fmt(s.signedAt)}`
+        : s.requestStatus === "approved" ? "Signed" : null,
+    })),
+    ...notices.map(n => ({
+      ...n, ask: n.asks,
+      waiting: n.asks === "review" || n.asks === "approval" ? !n.signedOffAt : !n.viewedAt,
+      doneLabel: n.asks === "review" || n.asks === "approval"
+        ? (n.signedOffAt ? `${n.asks === "approval" ? "Approved" : "Concern given"} ${fmt(n.signedOffAt)}` : null)
+        : (n.viewedAt ? `Opened ${fmt(n.viewedAt)}` : null),
+    })),
+  ];
+  return rows.sort((a, b) => (b.notifiedAt || 0) - (a.notifiedAt || 0));
+}
+
+function flowWaitingCount(flow) {
+  return flowRows(flow).filter(r => r.waiting).length;
+}
+
+function DocumentFlowList({ flow, notify, onChanged, openRequest, back }) {
+  const [busy, setBusy] = useState(null);
+  const rows = flowRows(flow);
+  const waiting = rows.filter(r => r.waiting);
+  const rest = rows.filter(r => !r.waiting);
+
+  const openDoc = async (r) => {
+    // A signature row is a request: the review drawer shows it (and lets them
+    // sign while it is theirs to sign).
+    if (r.ask === "sign") { openRequest?.(r.requestId); return; }
+    setBusy(r.key);
     try {
-      const url = await api.ccFileUrl(d.id);
+      const url = await api.ccFileUrl(r.id);
       window.open(url, "_blank", "noopener");
-      // Revoked late: the new tab still needs the blob while it loads.
       setTimeout(() => URL.revokeObjectURL(url), 60000);
       await onChanged();
     } catch (e) { notify(e.message || "Could not open the document", "error"); }
-    finally { setBusyId(null); }
+    finally { setBusy(null); }
   };
-
-  const markSeen = async (d) => {
-    setBusyId(d.id);
-    try { await api.ccMarkSeen(d.id); await onChanged(); }
-    catch (e) { notify(e.message || "Could not update it", "error"); }
-    finally { setBusyId(null); }
-  };
-
-  // The answer the document is waiting for. Saying what happened matters here:
-  // an approval also stamps the card, and a review deliberately does not.
-  const signOff = async (d) => {
-    setBusyId(d.id);
+  const markSeen = async (r) => {
+    setBusy(r.key);
     try {
-      const r = await api.ccSignOff(d.id);
-      notify(r?.stamped ? "Approved — the document can move on" : "Concern given — the document can move on", "success");
+      const res = await api.ccMarkSeen(r.id);
+      if (res?.movedTo) notify(`Read — the document moved on to "${res.movedTo}"`, "success");
+      await onChanged();
+    }
+    catch (e) { notify(e.message || "Could not update it", "error"); }
+    finally { setBusy(null); }
+  };
+  const signOff = async (r) => {
+    setBusy(r.key);
+    try {
+      const res = await api.ccSignOff(r.id);
+      const what = res?.stamped ? "Approved" : "Concern given";
+      notify(res?.movedTo ? `${what} — the document moved on to "${res.movedTo}"` : `${what} — the document moves on`, "success");
       await onChanged();
     } catch (e) { notify(e.message || "Could not record that", "error"); }
-    finally { setBusyId(null); }
+    finally { setBusy(null); }
+  };
+
+  const renderRow = (r) => {
+    const ask = FLOW_ASK[r.ask] || FLOW_ASK.cc;
+    const isBusy = busy === r.key;
+    return (
+      <div key={r.key} className="p-4 flex items-center gap-3 flex-wrap">
+        <div className="w-9 h-9 rounded-lg flex items-center justify-center shrink-0" style={{ backgroundColor: "rgba(184,137,74,.14)", color: "var(--c-gold)" }}>
+          <ask.Icon size={16} />
+        </div>
+        <div className="min-w-0 flex-1">
+          <div className="font-medium truncate">{r.title}</div>
+          <div className="text-xs opacity-60 truncate">
+            {ask.label}{r.stageName ? ` · ${r.stageName}` : ""}{r.fromName ? ` · from ${r.fromName}` : ""} · {fmt(r.notifiedAt)}
+          </div>
+        </div>
+        {r.waiting
+          ? <span className="pill pill-pending shrink-0">Waiting on you</span>
+          : r.doneLabel && <span className={`pill shrink-0 ${r.doneLabel === "Rejected" ? "pill-rejected" : "pill-approved"}`}><CheckCircle size={10} /> {r.doneLabel}</span>}
+        {r.ask === "sign" ? (
+          <button className={r.waiting ? "btn-primary text-xs shrink-0" : "btn-ghost text-xs shrink-0"} onClick={() => openDoc(r)}>
+            {r.waiting ? <><PenTool size={13} /> Review &amp; sign</> : <><Eye size={13} /> Open</>}
+          </button>
+        ) : (
+          <>
+            <button className="btn-ghost text-xs shrink-0" disabled={isBusy} onClick={() => openDoc(r)}>
+              <Eye size={13} /> {isBusy ? "…" : "Open"}
+            </button>
+            {(r.ask === "review" || r.ask === "approval") && r.waiting && (
+              <button className="btn-primary text-xs shrink-0" disabled={isBusy} onClick={() => signOff(r)}>
+                <CheckCircle size={13} /> {r.ask === "approval" ? "Approve" : "Give concern"}
+              </button>
+            )}
+            {r.ask === "cc" && r.waiting && (
+              <button className="btn-ghost text-xs shrink-0" disabled={isBusy} onClick={() => markSeen(r)}>Mark as read</button>
+            )}
+          </>
+        )}
+      </div>
+    );
   };
 
   return (
     <div>
-      <BackHeader back={back} title="For your information" step={unopened ? `${unopened} not opened` : "all opened"} />
+      <BackHeader back={back} title="Document flow" step={waiting.length ? `${waiting.length} waiting on you` : "nothing waiting"} />
       <div className="card p-4 mt-5 text-sm opacity-70">
-        Shared with you to read. <span className="font-medium">No signature is needed</span> on any of them
-        — though anything marked <span className="font-medium">waiting on you</span> holds its document until you say you are done.
+        Papers an assistant&apos;s document flow has sent you. Each says what its stage asks —{" "}
+        <span className="font-medium">sign</span>, <span className="font-medium">give concern</span>,{" "}
+        <span className="font-medium">approve</span> or <span className="font-medium">read</span>. Once you have done it,
+        the paper moves on to its next stage by itself.
       </div>
-      {items.length === 0 ? (
-        <Empty icon={Eye} text="Nothing has been shared with you." />
+      {rows.length === 0 ? (
+        <Empty icon={GitMerge} text="Nothing has been sent to you through a document flow yet." />
       ) : (
-        <div className="card divide-y mt-4" style={{ borderColor: "var(--c-ink-08)" }}>
-          {items.map(d => (
-            <div key={d.id} className="p-4 flex items-center gap-3 flex-wrap">
-              <div className="min-w-0 flex-1">
-                <div className="font-medium truncate">{d.title}</div>
-                <div className="text-xs opacity-60 truncate">
-                  {d.fromName ? `from ${d.fromName}` : ""}{d.stageName ? ` · ${d.stageName}` : ""} · shared {fmt(d.notifiedAt)}
-                </div>
-              </div>
-              {(d.asks === "review" || d.asks === "approval") && !d.signedOffAt
-                ? <span className="pill pill-pending shrink-0">Waiting on you</span>
-                : d.viewedAt
-                  ? <span className="pill pill-approved shrink-0"><CheckCircle size={10} /> Opened {fmt(d.viewedAt)}</span>
-                  : <span className="pill pill-pending shrink-0">New</span>}
-              <button className="btn-primary text-xs shrink-0" disabled={busyId === d.id} onClick={() => openDoc(d)}>
-                <Eye size={13} /> {busyId === d.id ? "…" : "Open"}
-              </button>
-              {/* A review or a held approval is waiting on this person: the
-                  card cannot leave its stage until they answer. "Mark as read"
-                  is for the ones that are purely informational. */}
-              {d.asks === "review" || d.asks === "approval" ? (
-                d.signedOffAt
-                  ? <span className="pill pill-approved shrink-0">
-                      <CheckCircle size={10} /> {d.asks === "approval" ? "Approved" : "Concern given"} {fmt(d.signedOffAt)}
-                    </span>
-                  : <button className="btn-primary text-xs shrink-0" disabled={busyId === d.id} onClick={() => signOff(d)}>
-                      <CheckCircle size={13} /> {d.asks === "approval" ? "Approve" : "Give concern"}
-                    </button>
-              ) : (!d.viewedAt && (
-                <button className="btn-ghost text-xs shrink-0" disabled={busyId === d.id} onClick={() => markSeen(d)}>Mark as read</button>
-              ))}
-            </div>
-          ))}
-        </div>
+        <>
+          <div className="text-[10px] tracking-widest uppercase opacity-50 mt-6 mb-2">Waiting on you · {waiting.length}</div>
+          {waiting.length
+            ? <div className="card divide-y" style={{ borderColor: "var(--c-ink-08)" }}>{waiting.map(renderRow)}</div>
+            : <div className="card p-4 text-sm opacity-60">Nothing is waiting on you.</div>}
+          {rest.length > 0 && (
+            <>
+              <div className="text-[10px] tracking-widest uppercase opacity-50 mt-6 mb-2">Done and for your information · {rest.length}</div>
+              <div className="card divide-y" style={{ borderColor: "var(--c-ink-08)" }}>{rest.map(renderRow)}</div>
+            </>
+          )}
+        </>
       )}
     </div>
   );

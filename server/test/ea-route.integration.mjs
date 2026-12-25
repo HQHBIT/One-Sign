@@ -217,8 +217,9 @@ try {
   ck(apN.heldBy === "Route Deputy", `approving says who still holds the card (got ${apN.heldBy})`);
   r = await call(DEP, "POST", `/api/ea-cc/${N.id}/signoff`, {});
   ck(r.status === 200, `the Deputy gives concern (got ${r.status})`);
-  r = await call(EA, "POST", `/api/ea-flow/documents/${N.id}/move`, { toStageId: LEGAL.id });
-  ck(r.status === 200, `then N moves on (got ${r.status})`);
+  // The card moves on by itself once the concern is given (owner, 2026-12-24).
+  const nAt = (await queryOne("SELECT stage_id FROM ea_documents WHERE id = ?", [N.id]))?.stage_id;
+  ck(nAt === LEGAL.id, `then N moves on by itself (now at ${nAt === LEGAL.id ? "Legal" : nAt})`);
 
   // Dragged ONTO a skipped stage: it asks nobody and holds nothing.
   const Q = await ready(await upload(board.id, "Paper Q", RECV.id));
@@ -274,8 +275,8 @@ try {
   ck(item?.asks === "review" && !item.signedOffAt, "the CFO's list shows B waiting for their concern");
   const so = await call(CFO, "POST", `/api/ea-cc/${B.id}/signoff`, {});
   ck(so.status === 200 && (await j(so)).stamped === false, "the CFO gives concern; nothing is stamped");
-  r = await call(EA, "POST", `/api/ea-flow/documents/${B.id}/move`, { toStageId: LEGAL.id });
-  ck(r.status === 200, `with the concern given, B moves on (got ${r.status})`);
+  const bAt = (await queryOne("SELECT stage_id FROM ea_documents WHERE id = ?", [B.id]))?.stage_id;
+  ck(bAt === LEGAL.id, `with the concern given, B moves on by itself (now at ${bAt === LEGAL.id ? "Legal" : bAt})`);
   // The CFO had several emails in Task 4 (C's signing request, F's information
   // copy), so look for the one about Paper B. With no SendGrid key the app
   // still logs every email to the emails table.

@@ -27,7 +27,17 @@ import { packageAttachments } from "./signedPackage.js";
 // Base64 grows a file by a third and the provider caps a message near 30 MB.
 export const MAX_ATTACH_BYTES = 20 * 1024 * 1024;
 
+// Anything else that must happen the moment a request is final. This function
+// is already called from every place a request becomes approved, so listening
+// here (rather than adding a call to each of them) cannot miss one. The
+// document flow uses it to move a signed card on at once (owner, 2026-12-24).
+export const onRequestFinalised = new Set();
+
 export async function notifyRouteOfCompletion(requestId) {
+  for (const fn of onRequestFinalised) {
+    try { Promise.resolve(fn(requestId)).catch((e) => console.error("[finalised hook]", e.message)); }
+    catch (e) { console.error("[finalised hook]", e.message); }
+  }
   if (deploymentOrg() !== "hqhb") return { sent: 0, skipped: "not HQHB" };
   const r = await queryOne("SELECT * FROM requests WHERE id = ?", [requestId]);
   if (!r || r.status !== "approved") return { sent: 0, skipped: "not finalised" };
