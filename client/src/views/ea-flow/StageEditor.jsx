@@ -11,11 +11,11 @@ import { withCurrent } from "./time.js";
 // What a stage can ask of the person it names. Kept here rather than inline so
 // the copy explaining each one lives next to the value it describes.
 const KINDS = [
-  ["plain", "Nothing — just a step", "A holding place on the board. Nobody is asked for anything."],
-  ["signature", "Needs a signature", "Moving a document here sends it to that person to sign, exactly like a normal request. It can move on once they have signed."],
-  ["cc", "For information only (CC)", "That person is shown the document and told it is for information. They do not sign, and the card is free to move on straight away."],
-  ["review", "Concern", "That person must open the document and give their concern — agreement, without a signature. It is recorded against them by name, nothing is drawn on the paper, and the card waits here until they have done it."],
-  ["approval", "Marks it approved", "Marks the document Approved and records the moment. Name somebody and the card waits for them to approve; leave it unnamed and arriving here approves it, asking nobody."],
+  ["plain", "Nobody — a holding step", "Nobody is asked for anything. Use it for where papers start (they wait with you until you send them) and for where they finish."],
+  ["signature", "Signs", "The paper goes to that person to sign, exactly like a normal request. It moves on by itself as soon as they have signed."],
+  ["cc", "Reads", "Everyone you tick is shown the paper to read. They do not sign. It moves on by itself once all of them have opened it."],
+  ["review", "Gives concern", "That person opens the paper and gives their concern — agreement, without a signature. It is recorded against them by name, nothing is drawn on the paper, and it moves on by itself once they have."],
+  ["approval", "Approves", "The paper is marked Approved and the moment is recorded. Name somebody and it waits for them to approve, then moves on by itself; leave it unnamed and arriving here approves it, asking nobody."],
 ];
 
 export function StageEditor({ stage, executives, onSave, onClose }) {
@@ -79,16 +79,16 @@ export function StageEditor({ stage, executives, onSave, onClose }) {
   };
 
   return (
-    <ModalShell title={stage ? "Edit stage" : "New stage"} onClose={onClose}>
+    <ModalShell title={stage ? "Change this step" : "Add a step"} onClose={onClose}>
       <div className="space-y-4">
         <label className="block">
-          <div className="text-[10px] tracking-widest uppercase opacity-50 mb-1">Stage name</div>
+          <div className="text-[10px] tracking-widest uppercase opacity-50 mb-1">Step name</div>
           <input autoFocus value={name} maxLength={60} placeholder="e.g. With the CEO" className="w-full"
             onChange={(e) => setName(e.target.value)} onKeyDown={(e) => { if (e.key === "Enter") save(); }} />
         </label>
 
         <div>
-          <div className="text-[10px] tracking-widest uppercase opacity-50 mb-1.5">What this stage asks for</div>
+          <div className="text-[10px] tracking-widest uppercase opacity-50 mb-1.5">What happens at this step</div>
           <div className="space-y-1.5">
             {KINDS.map(([value, label, blurb]) => {
               // Only the kinds that NAME somebody need somebody to name, so
@@ -159,8 +159,8 @@ export function StageEditor({ stage, executives, onSave, onClose }) {
               </span>
               <span className="block text-xs opacity-60 mt-0.5">
                 {notifyHolder
-                  ? "They are emailed as soon as a card reaches this stage."
-                  : "Nobody is emailed. The stage still appears in their list, and the ask is still recorded — they simply are not told."}
+                  ? "They are emailed as soon as a paper reaches this step."
+                  : "Nobody is emailed. The paper still appears in their Document flow list, and the ask is still recorded — they simply are not told."}
               </span>
             </span>
           </label>
@@ -199,11 +199,11 @@ export function StageEditor({ stage, executives, onSave, onClose }) {
               style={{ accentColor: "var(--c-gold)" }} />
             <span>
               <span className="text-sm font-medium inline-flex items-center gap-1.5">
-                <Megaphone size={13} /> Notify Executive Management when a document reaches this stage
+                <Megaphone size={13} /> Notify Executive Management when a paper reaches this step
               </span>
               <span className="block text-xs opacity-60 mt-0.5">
                 {notifyManagement
-                  ? "Everyone ticked below is emailed the document and finds it under “For your information”. Nothing is asked of them. Use it on your last stage to tell them a document is complete."
+                  ? "Everyone ticked below is emailed the document and finds it under “For your information”. Nothing is asked of them. Use it on your last step to tell them a paper is complete."
                   : "Nobody in Executive Management is told when a document arrives here."}
               </span>
             </span>
@@ -235,7 +235,7 @@ export function StageEditor({ stage, executives, onSave, onClose }) {
 
         <div className="flex justify-end gap-2 pt-2">
           <button className="btn-ghost" onClick={onClose}>Cancel</button>
-          <button className="btn-primary" disabled={!ok || busy} onClick={save}>{stage ? "Save" : "Add stage"}</button>
+          <button className="btn-primary" disabled={!ok || busy} onClick={save}>{stage ? "Save" : "Add the step"}</button>
         </div>
       </div>
     </ModalShell>
