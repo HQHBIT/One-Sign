@@ -677,12 +677,19 @@ async function runSchema() {
   // no request is raised, and nothing whatever is drawn onto the document.
   // Widening the ENUM is a separate statement from creating it, so a database
   // that already has the column gets the new value too.
-  await tryExec("ALTER TABLE ea_stages MODIFY COLUMN stage_kind ENUM('plain','signature','cc','approval') NOT NULL DEFAULT 'plain'");
-
+  //
   // A fifth kind: read and sign off. The named person must open the document
   // and say they have read it, and that is recorded against them by name — but
   // nothing is drawn onto the paper and nothing is stamped on the card. It sits
   // between CC (shown it, never asked) and approval (marks the paper Approved).
+  //
+  // ONE statement, always the full list. These ran as two — first the four
+  // kinds, then the five — and every start-up therefore NARROWED the column
+  // before widening it again. With a 'review' stage in the table MySQL refuses
+  // the narrowing ("Data truncated for column 'stage_kind'"), the error is not
+  // one tryExec forgives, and the server did not start: the first flow given a
+  // "Gives concern" step would have taken the box down at its next restart.
+  // Never list fewer values here than the column already holds.
   await tryExec("ALTER TABLE ea_stages MODIFY COLUMN stage_kind ENUM('plain','signature','cc','approval','review') NOT NULL DEFAULT 'plain'");
 
   // Whether the person a stage names is emailed when a card arrives. On by

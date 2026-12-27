@@ -1,13 +1,14 @@
 import { useEffect, useRef, useState } from "react";
-import { Plus, Ellipsis, Pencil, Trash2, KanbanSquare, BarChart3, Check, X, Columns3 } from "lucide-react";
+import { Plus, Ellipsis, Pencil, Trash2, KanbanSquare, BarChart3, Check, X, Waypoints } from "lucide-react";
 import { api } from "../../api.js";
 import { useConfirmation } from "../../lib/useConfirm.jsx";
-import { Board } from "./Board.jsx";
+import { FlowBoard } from "./FlowBoard.jsx";
 import { Dashboard } from "./Dashboard.jsx";
 
 
 // The assistant's document flow: their boards, one open at a time, each
-// viewable as the board itself or as the dashboard of where things sat.
+// viewable as the guided flow (the path, the guide, the papers) or as the
+// dashboard of where things sat.
 export function FlowTab({ notify }) {
   const confirm = useConfirmation();
   const [boards, setBoards] = useState(null);
@@ -15,7 +16,7 @@ export function FlowTab({ notify }) {
   const [executives, setExecutives] = useState([]);
   useEffect(() => { api.eaExecutives().then(setExecutives).catch(() => setExecutives([])); }, []);
   const [current, setCurrent] = useState(null);
-  // board = stage tiles (like the main dashboard) | columns = drag view | dashboard = times
+  // board = the guided flow | dashboard = how long papers sat where
   const [view, setView] = useState("board");
   const [naming, setNaming] = useState(false);       // creating a board
   const [renaming, setRenaming] = useState(false);
@@ -80,7 +81,7 @@ export function FlowTab({ notify }) {
         <div className="card p-10 text-center">
           <KanbanSquare size={36} className="mx-auto opacity-30 mb-3" />
           <div className="font-display text-2xl mb-2">Your document flow</div>
-          <div className="text-sm opacity-60 max-w-lg mx-auto">Create a board for the papers you look after — say <em>CEO papers</em> — then name its stages. Documents move from stage to stage, an executive is asked to sign where a stage needs it, and the dashboard shows how long each paper sat where.</div>
+          <div className="text-sm opacity-60 max-w-lg mx-auto">Create a board for the papers you look after — say <em>CEO papers</em> — then name its steps, in order, and what happens at each. A paper you add travels along them by itself: each person is asked in turn, and you can see where it is at a glance.</div>
           <button className="btn-primary mt-5" onClick={() => setNaming(true)}><Plus size={14} /> Create your first board</button>
         </div>
       ) : (
@@ -101,7 +102,7 @@ export function FlowTab({ notify }) {
               )}
             </div>
             <div className="inline-flex rounded-lg p-0.5" style={{ backgroundColor: "rgba(15,26,46,.06)" }}>
-              {[["board", KanbanSquare, "Board"], ["columns", Columns3, "Columns"], ["dashboard", BarChart3, "Dashboard"]].map(([k, Icon, label]) => (
+              {[["board", Waypoints, "Flow"], ["dashboard", BarChart3, "Dashboard"]].map(([k, Icon, label]) => (
                 <button key={k} onClick={() => setView(k)} className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-md text-sm"
                   style={view === k ? { backgroundColor: "var(--c-paper)", boxShadow: "0 1px 3px rgba(15,26,46,.12)" } : { opacity: 0.7 }}>
                   <Icon size={14} /> {label}
@@ -110,7 +111,7 @@ export function FlowTab({ notify }) {
             </div>
           </div>
           {view !== "dashboard"
-            ? <Board key={board.id} board={board} executives={executives} notify={notify} onBoardChanged={load} layout={view === "columns" ? "columns" : "tiles"} />
+            ? <FlowBoard key={board.id} board={board} executives={executives} notify={notify} onBoardChanged={load} />
             : <Dashboard key={board.id} board={board} notify={notify} />}
         </>
       )}

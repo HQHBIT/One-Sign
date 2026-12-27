@@ -415,13 +415,18 @@ export const api = {
   // stageId files the document straight into a stage other than the first;
   // boxes are required when that stage asks for a signature, exactly as they
   // are when moving a card into one.
-  eaAddDocument(boardId, { file, title, note, stageId, boxes }) {
+  // route / plannedBoxes: the guided "Add a paper" sends what each step does
+  // for THIS paper and where everyone signs along with the file, so it is all
+  // settled before anybody is asked.
+  eaAddDocument(boardId, { file, title, note, stageId, boxes, route, plannedBoxes }) {
     const fd = new FormData();
     fd.append("file", file, file.name);
     if (title) fd.append("title", title);
     if (note) fd.append("note", note);
     if (stageId) fd.append("stageId", stageId);
     if (boxes?.length) fd.append("boxes", JSON.stringify(boxes));
+    if (route?.length) fd.append("route", JSON.stringify(route));
+    if (plannedBoxes && Object.keys(plannedBoxes).length) fd.append("plannedBoxes", JSON.stringify(plannedBoxes));
     return this.fetch(`/api/ea-flow/boards/${boardId}/documents`, { method: "POST", body: fd }).then(r => r.document);
   },
   // The card's current bytes (the signed copy once signed), as a blob URL.
