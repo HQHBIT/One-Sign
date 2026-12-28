@@ -71,6 +71,7 @@ import { FileDrop, asInputEvent, guardWindowFileDrops } from "./components/FileD
 import { WhatsNewOnSignIn, WhatsNewLibrary } from "./components/WhatsNew.jsx";
 import { MyYearStory, useMyYear } from "./components/MyYear.jsx";
 import { nextStep } from "./lib/myYear.js";
+import { PraiseCard, usePraise } from "./components/PraiseCard.jsx";
 import { useHrmsDocuments, hrmsTiles, HrmsDocumentsList, connectedTab } from "./components/HrmsDocuments.jsx";
 import { rememberHrmsReturn, returnToHrmsIfDue, isHrmsContext, isHrmsReturnDue, leaveHrmsDocument, cameFrom, cameFromName } from "./lib/hrmsReturn.js";
 import { HrmsDocumentOnly } from "./components/HrmsDocumentOnly.jsx";
@@ -728,6 +729,9 @@ function Shell(props) {
   const [startTab, setStartTab] = useState("home");
   // My 2026: the person's own year, once after sign-in and from the profile menu.
   const myYear = useMyYear(user, needsSig || !!props.documentOpen);
+  // A note of thanks for the year's top performers, on their own dashboard only.
+  const praise = usePraise(user);
+  const praiseCard = praise.data && <PraiseCard data={praise.data} user={user} onClose={praise.close} onMyYear={myYear.open} />;
   const myOwn = props.requests.filter(r => r.requestorId === user.id);
   const afterStory = nextStep({
     role: user.role,
@@ -786,9 +790,9 @@ function Shell(props) {
         onWhatsNew={() => setWhatsNewOpen(true)} />
       <main className="max-w-7xl mx-auto px-4 sm:px-6 md:px-10 py-6 sm:py-8">
         <InstallBanner install={install} onInstall={handleInstall} />
-        {user.role === "requestor" && <RequestorView key={homeKey} {...props} startTab={startTab} />}
-        {(user.role === "approver" || user.role === "executive") && <ApproverView key={homeKey} {...props} startTab={startTab} />}
-        {user.role === "executive_assistant" && <ExecutiveAssistantView key={homeKey} PersonalView={RequestorView} ReviewDrawer={ApproveDrawer} {...props} startTab={startTab} />}
+        {user.role === "requestor" && <RequestorView key={homeKey} {...props} startTab={startTab} praiseCard={praiseCard} />}
+        {(user.role === "approver" || user.role === "executive") && <ApproverView key={homeKey} {...props} startTab={startTab} praiseCard={praiseCard} />}
+        {user.role === "executive_assistant" && <ExecutiveAssistantView key={homeKey} PersonalView={RequestorView} ReviewDrawer={ApproveDrawer} {...props} startTab={startTab} praiseCard={praiseCard} />}
         {user.role === "admin" && <AdminView key={homeKey} {...props} />}
       </main>
       {needsSig && (
@@ -1231,6 +1235,7 @@ function RequestorView(props) {
           : pending.length
             ? `${pending.length} of your request${pending.length === 1 ? " is" : "s are"} out for signature.`
             : "What would you like to do today?"} />
+      {props.praiseCard}
 
       <StatStrip stats={[
         { label: "Awaiting me", value: awaitingMySig.length, onClick: () => setTab("awaiting-sig"), color: "var(--c-gold)" },
@@ -2072,6 +2077,7 @@ function ApproverView(props) {
         subtitle={pending.length
           ? `${pending.length} document${pending.length === 1 ? "" : "s"} awaiting your approval.`
           : "Review documents routed to you — or raise a request of your own."} />
+      {props.praiseCard}
 
       <StatStrip stats={[
         { label: "Awaiting me", value: pending.length, onClick: () => setTab("pending"), color: "var(--c-gold)" },

@@ -69,3 +69,37 @@ export function shapeYear({ userId, year, sent = [], signed = [], rejected = [],
     sent: sent.length, signed: mine.size,
   };
 }
+
+// ---- who did most ----
+// Three things worth thanking a person for. Small numbers prove nothing, so a
+// person needs at least MIN documents, and at most half of those compared are
+// praised (the top three where there are six or more; nobody when there is one).
+// The figures are counted exactly as in the person's own story above.
+const MIN = 20;
+export function rankYear({ sent = [], signed = [] }) {
+  const byUser = new Map();                                   // signer → (document → their last signature)
+  for (const s of signed) {
+    if (!byUser.has(s.signer)) byUser.set(s.signer, new Map());
+    const m = byUser.get(s.signer), o = m.get(s.request_id);
+    if (!o || Number(s.signed_at) > Number(o.signed_at)) m.set(s.request_id, s);
+  }
+  const most = [], quick = [];
+  for (const [id, m] of byUser) {
+    most.push([id, m.size]);
+    const times = [...m.values()].filter((s) => s.requestor_id !== id).map((s) => Number(s.signed_at) - Number(s.started_at));
+    if (times.length >= MIN) quick.push([id, median(times)]);
+  }
+  const out = new Map();
+  const award = (kind, list, better) => {
+    const places = Math.min(3, Math.floor(list.length / 2));
+    for (const [id, value] of list) {
+      const rank = 1 + list.filter(([, v]) => better(v, value)).length;    // equal figures share a place
+      if (rank <= places) out.set(id, [...(out.get(id) || []), { kind, rank, value }]);
+    }
+  };
+  award("signed", most.filter(([, n]) => n >= MIN), (a, b) => a > b);
+  award("quick", quick, (a, b) => a < b);
+  award("sent", sent.map((r) => [r.id, Number(r.n)]).filter(([, n]) => n >= MIN), (a, b) => a > b);
+  for (const list of out.values()) list.sort((a, b) => a.rank - b.rank);   // the best place leads
+  return out;
+}

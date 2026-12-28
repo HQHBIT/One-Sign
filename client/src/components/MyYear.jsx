@@ -3,6 +3,7 @@ import { ArrowRight, Building2, CalendarDays, CheckCircle2, ChevronLeft, Chevron
 import { api } from "../api.js";
 import { isHqhbBox } from "../lib/deployment.js";
 import { buildStory } from "../lib/myYear.js";
+import { SampleDocuments } from "./SampleDocuments.jsx";
 import { useEscapeKey, useScrollLock } from "../lib/useBackHandler.js";
 
 // ============================================================
@@ -44,7 +45,7 @@ export function useMyYear(user, hold) {
   };
 }
 
-const COVER = 2800, CALENDAR = 5200, PAGE = 4800, TURN = 520;
+const COVER = 3600, CALENDAR = 5200, PAGE = 4800, TURN = 520;
 const TONE = { signed: "var(--c-forest)", withdrawn: "#8C8371", rejected: "var(--c-rust)", returned: "var(--c-earth)", waiting: "var(--c-gold)", sent: "var(--c-ink-soft)" };
 const OUTCOME_ICON = { signed: CheckCircle2, withdrawn: Undo2, rejected: XCircle, returned: MessageSquareText, waiting: Clock, sent: Send };
 const FIGURE_ICON = { sent: FileText, signed: CheckCircle2, month: CalendarDays, quick: Clock };
@@ -66,6 +67,8 @@ const CSS = `
 .my-wipe { animation: myWipe 1.3s var(--out) .35s both; }
 .my-draw { stroke-dasharray: 1; stroke-dashoffset: 1; animation: myDraw var(--t, .9s) ease-in-out var(--d, 0ms) forwards; }
 .my-hand { transform-box: view-box; transform-origin: 120px 120px; animation: myHand 1.7s cubic-bezier(.3,.9,.3,1) .45s both; }
+.my-fan { animation: myFan .9s var(--out) var(--d, 0ms) both; }
+@keyframes myFan { from { transform: none; } to { transform: translateX(var(--x)) rotate(var(--r)); } }
 @keyframes myPage { from { transform: translateY(10px) scale(.985); } to { transform: none; } }
 /* The turned page stays solid, so two pages are never read through each other. */
 @keyframes myTurn { to { transform: translate(-145%, -4%) rotate(-5deg); } }
@@ -212,22 +215,8 @@ function PeopleRows({ rows, teams }) {
   );
 }
 
-// SignFlow's own mark, drawn stroke by stroke.
-function Mark() {
-  const line = (d, w, colour, delay, time) => <path className="my-draw" pathLength="1" style={{ "--d": delay + "ms", "--t": time + "s" }} d={d} fill="none" stroke={colour} strokeWidth={w} strokeLinecap="round" strokeLinejoin="round" />;
-  return (
-    <svg viewBox="4 2 40 44" className="w-[150px] sm:w-[270px] mx-auto block" aria-hidden="true">
-      <path d="M13 6H29L36 13V37Q36 42 31 42H13Q8 42 8 37V11Q8 6 13 6Z" fill="#fff" />
-      {line("M13 6H29L36 13V37Q36 42 31 42H13Q8 42 8 37V11Q8 6 13 6Z", 1.3, "#12233F", 150, 1)}
-      {line("M29 6V11Q29 13 31 13H36", 1.2, "#12233F", 800, 0.35)}
-      {line("M13 30.5C13 24.5 19.5 21.500 20.5 25.500C21.300 28.700 17 30 17 26.800C17 22.800 23 20.500 30 18", 1.3, "#12274B", 1100, 0.7)}
-      {line("M16 30.5C22 28.300 27.500 27.300 32 27", 1.7, "#E8792E", 1700, 0.35)}
-    </svg>
-  );
-}
-
 function Picture({ page }) {
-  if (page.kind === "cover") return <Mark />;
+  if (page.kind === "cover") return <SampleDocuments />;
   if (page.kind === "calendar") return <YearCalendar months={page.months} />;
   if (page.kind === "outcome") return <OutcomeBar parts={page.parts} />;
   if (page.kind === "month") return <WallCalendar {...page} />;

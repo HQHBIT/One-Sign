@@ -6,11 +6,12 @@
 // nobody else's documents leak in; undoing one's own approval is not a
 // rejection; time to sign starts when the document reached the person; last
 // year's documents are left out; it opens by itself once; WAQF does not have it.
+// Praise: the right people, only their own place, gone once closed.
 import path from "node:path";
 import { spawn } from "node:child_process";
 import { fileURLToPath } from "node:url";
 import { config } from "dotenv";
-import { shapeYear } from "../src/myYear.js";
+import { rankYear, shapeYear } from "../src/myYear.js";
 
 const HERE = path.dirname(fileURLToPath(import.meta.url)), SERVER = path.join(HERE, "..");
 config({ path: path.join(SERVER, ".env") });
@@ -62,6 +63,18 @@ try {
   ck((await get(WAQF, S)).available === false, "not on WAQF");
   const mix = shapeYear({ userId: "me", year: 2026, sent: [1, 2, 3, 4].map(i => ({ id: "s" + i, status: "pending", created_at: at("08-01") })), signed: [1, 2, 3, 4].map(i => ({ request_id: i === 4 ? "s4" : "d" + i, requestor_id: i === 4 ? "me" : "x", team_name: "T", signed_at: at("09-01"), started_at: at("09-01") - H })), });
   eq([mix.mode, mix.total, mix.outcome], ["both", 7, [["signed", 4], ["sent", 3]]], "both: a document sent and signed by the same person counts once");
+  // ---- praise ----
+  const sg = (who, n, h, by = "x") => Array.from({ length: n }, (_, i) => ({ signer: who, request_id: who + i, requestor_id: by, signed_at: at("09-01") + h * H, started_at: at("09-01") }));
+  const people = [...sg("a", 60, 9), ...sg("b", 50, 1), ...sg("c", 40, 5), ...sg("d", 40, 7), ...sg("e", 30, 2), ...sg("f", 21, 3), ...sg("few", 19, 0.1)];
+  const r = rankYear({ signed: people, sent: [{ id: "a", n: 25 }] });
+  eq([r.get("a"), r.get("b")], [[{ kind: "signed", rank: 1, value: 60 }], [{ kind: "quick", rank: 1, value: H }, { kind: "signed", rank: 2, value: 50 }]], "most signed, quickest, and the best place first");
+  eq([r.get("c")[0].rank, r.get("d")[0].rank, r.get("e"), r.get("f")], [3, 3, [{ kind: "quick", rank: 2, value: 2 * H }], [{ kind: "quick", rank: 3, value: 3 * H }]], "equal figures share a place; three places each");
+  ck(!r.has("few"), "too few documents: no praise"); ck(!r.get("a").some(x => x.kind === "sent"), "nobody to compare with: no praise");
+  eq([...rankYear({ signed: [...sg("a", 60, 1), ...sg("b", 50, 2), ...sg("c", 40, 3)] }).keys()], ["a"], "three people compared: only the first is praised");
+  eq(rankYear({ signed: [...sg("a", 30, 5), ...sg("a", 30, 5), ...sg("b", 25, 5, "b"), ...sg("c", 20, 6)] }).get("a"), [{ kind: "signed", rank: 1, value: 30 }, { kind: "quick", rank: 1, value: 5 * H }], "a document signed twice counts once; signing one's own is not timed");
+  const praise = async (b, u) => (await fetch(`${b}/api/my-year/praise`, { headers: { Authorization: "Bearer " + signToken(u) } })).json();
+  ck((await fetch(`${BASE}/api/my-year/praise`)).status === 401, "praise: sign-in required");
+  eq((await praise(BASE, S)).awards, [], "praise: a few documents earn none"); eq(await praise(WAQF, S), { awards: [] }, "praise: not on WAQF");
 } catch (e) { fail.push("stopped early: " + (e?.stack || e)); } finally {
   for (const p of pass) console.log("  PASS  " + p); for (const f of fail) console.log("  FAIL  " + f);
   await cleanup().catch(e => console.log("cleanup", e.message)); api?.kill(); waqf?.kill();
