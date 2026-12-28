@@ -74,7 +74,7 @@ export function buildStory(d) {
     year: d.year, sheets, scenes,
     first: { kicker: `In ${d.year}`, number: n, line: `${docs(n)} ${did}`, note: per === 1 ? "Each sheet is one document." : `Each sheet is about ${per} documents.` },
     tiles: [
-      d.sent > 0 && { icon: "sent", value: d.sent, label: `${docs(d.sent)} sent` },
+      d.sent > 0 ? { icon: "sent", value: d.sent, label: `${docs(d.sent)} sent` } : { icon: "sent", value: n, label: `${docs(n)} answered` },
       d.mode === "send" ? d.outcome[0][0] === "signed" && { icon: "signed", value: d.outcome[0][1], label: "signed" }
         : d.signed > 0 && { icon: "signed", value: d.signed, label: "signed by you" },
       busy && { icon: "month", value: MONTHS[best], label: "busiest month" },
