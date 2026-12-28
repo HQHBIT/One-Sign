@@ -1,8 +1,9 @@
 import { useEffect, useMemo, useRef, useState } from "react";
-import { ArrowRight, CalendarDays, CheckCircle2, Clock, FileText, Pause, Play, RotateCcw, SkipForward, X } from "lucide-react";
+import { ArrowRight, Building2, CalendarDays, CheckCircle2, ChevronLeft, ChevronRight, Clock, FileText, MessageSquareText, Pause, Play, RotateCcw, Send, SkipForward, Undo2, X, XCircle } from "lucide-react";
 import { api } from "../api.js";
 import { isHqhbBox } from "../lib/deployment.js";
 import { buildStory } from "../lib/myYear.js";
+import { SampleDocuments } from "./SampleDocuments.jsx";
 import { useEscapeKey, useScrollLock } from "../lib/useBackHandler.js";
 
 // ============================================================
@@ -10,8 +11,8 @@ import { useEscapeKey, useScrollLock } from "../lib/useBackHandler.js";
 //   ------------------------------------------------------------
 //   Opens by itself once after sign-in; Skip closes it at any moment and it
 //   does not come back by itself. "My 2026" in the profile menu replays it.
-//   Drawn live from the person's own figures: every small sheet is a document,
-//   and the same sheets are regrouped from scene to scene.
+//   A small stack of pages that turn one by one, each drawn live from the
+//   person's own figures. No video file, no canvas: SVG, HTML and CSS.
 // ============================================================
 
 // Someone who arrived from an email to open a document gets the document.
@@ -44,262 +45,324 @@ export function useMyYear(user, hold) {
   };
 }
 
-const INK = [15, 26, 46], GOLD = [184, 137, 74], SAND = [205, 193, 167];
-const TONES = { forest: [45, 95, 47], rust: [155, 44, 44], earth: [139, 74, 20], gold: GOLD, sand: SAND, ink: [27, 42, 74] };
-const HELLO = 2800, FIRST = 4400, EACH = 4600, LEAVE = 1100, RATIO = 0.76;
-const clamp = (x, a = 0, b = 1) => Math.min(b, Math.max(a, x));
-const inOut = x => (x < 0.5 ? 4 * x ** 3 : 1 - (-2 * x + 2) ** 3 / 2), out = x => 1 - (1 - x) ** 3;
-const mix = (a, b, p) => a.map((v, i) => v + (b[i] - v) * p), rgb = c => `rgb(${c.map(Math.round)})`;
-
-// Which group each sheet belongs to in every scene (-1: not in this one). Fixed,
-// so the same sheet can be followed from scene to scene.
-function assignSheets(story) {
-  let seed = 7;
-  const rnd = () => (seed = (seed * 16807) % 2147483647) / 2147483647;
-  const shuffle = a => { for (let i = a.length - 1; i > 0; i--) { const j = Math.floor(rnd() * (i + 1)); [a[i], a[j]] = [a[j], a[i]]; } return a; };
-  const list = s => s.groups.flatMap((g, i) => Array(g.sheets).fill(i));
-  const first = shuffle(list(story.scenes[0]));
-  return story.scenes.map((s, k) => {
-    if (k === 0) return first;
-    if (!s.subset) return list(s);
-    const own = shuffle(list(s)); let i = 0;
-    return first.map(g => (g === 0 && i < own.length ? own[i++] : -1));
-  });
-}
-
-// Where every sheet sits in every scene, for a drawing area of W × H.
-function place(story, of, W, H) {
-  const n = story.sheets, ids = [...Array(n).keys()], pad = Math.max(14, W * 0.045);
-  const z = { x: pad, y: pad, w: W - pad * 2, h: H - pad * 2 }, most = Math.min(W, H) * 0.13, labels = [];
-  const wall = order => {
-    let w = most;
-    for (; w > 2; w -= 0.25) { const c = Math.floor(z.w / (w * 1.28)); if (c && Math.ceil(n / c) * w / RATIO * 1.2 <= z.h) break; }
-    const c = Math.min(n, Math.floor(z.w / (w * 1.28))), ox = z.x + (z.w - c * w * 1.28 + w * 0.28) / 2, oy = z.y + (z.h - Math.ceil(n / c) * w / RATIO * 1.2) / 2, P = [];
-    order.forEach((id, i) => { P[id] = { x: ox + (i % c) * w * 1.28, y: oy + Math.floor(i / c) * w / RATIO * 1.2, w }; });
-    return P;
-  };
-  const spots = [wall(ids)];
-  story.scenes.forEach((s, k) => {
-    const G = s.groups.length, max = Math.max(...s.groups.map(g => g.sheets)), seen = Array(G).fill(0), L = [];
-    let P;
-    if (s.layout === "wall") P = wall([...ids].sort((a, b) => of[k][a] - of[k][b] || a - b));
-    else if (s.layout === "columns") {
-      const cw = z.w / G, foot = z.y + z.h - 24; let w = most, per = 1;
-      for (; w > 2; w -= 0.25) { per = Math.floor(cw * 0.82 / (w * 1.22)); if (per && Math.ceil(max / per) * w / RATIO * 1.16 <= z.h - 50) break; }
-      P = ids.map(i => {
-        const g = of[k][i]; if (g < 0) return { ...spots[k][i], gone: true };
-        const j = seen[g]++;
-        return { x: z.x + g * cw + (cw - per * w * 1.22 + w * 0.22) / 2 + (j % per) * w * 1.22, y: foot - (Math.floor(j / per) + 1) * w / RATIO * 1.16, w };
-      });
-      s.groups.forEach((g, i) => L.push({ x: z.x + (i + 0.5) * cw, y: foot + 19, t: g.label, a: "center" },
-        { x: z.x + (i + 0.5) * cw, y: foot - Math.ceil(g.sheets / per) * w / RATIO * 1.16 - 8, t: g.count, a: "center", b: true }));
-    } else {
-      const rh = z.h / G; let w = most, lines = 1;
-      for (; w > 2; w -= 0.25) { lines = Math.floor((rh - 34) / (w / RATIO * 1.16)); if (lines && Math.ceil(max / lines) * w * 1.22 <= z.w - 46) break; }
-      P = ids.map(i => {
-        const g = of[k][i]; if (g < 0) return { ...spots[k][i], gone: true };
-        const j = seen[g]++;
-        return { x: z.x + Math.floor(j / lines) * w * 1.22, y: z.y + g * rh + 24 + (j % lines) * w / RATIO * 1.16, w };
-      });
-      s.groups.forEach((g, i) => L.push({ x: z.x, y: z.y + i * rh + 14, t: g.label, a: "left" },
-        { x: z.x + Math.ceil(g.sheets / lines) * w * 1.22 + 8, y: z.y + i * rh + 24 + lines * w / RATIO * 0.58 + 5, t: g.count, a: "left", b: true }));
-    }
-    spots.push(P); labels.push(L);
-  });
-  const w = Math.min(most * 1.1, 60);
-  spots.push(ids.map(i => ({ x: W / 2 - w / 2 + ((i * 7) % 9 - 4) * 0.6, y: H / 2 - w * 0.65 - (i / n) * 14, w })));
-  return { spots, labels, W, H };
-}
-
-function drawSheet(c, x, y, w, colour, alpha, turn) {
-  const h = w / RATIO, r = Math.min(3, w * 0.12);
-  c.save(); c.globalAlpha = alpha; c.translate(x + w / 2, y + h / 2); c.rotate(turn);
-  c.fillStyle = rgb(colour); c.beginPath();
-  if (c.roundRect) c.roundRect(-w / 2, -h / 2, w, h, r); else c.rect(-w / 2, -h / 2, w, h);
-  c.fill();
-  if (w > 9) {                                                // two lines of text and a signature
-    c.strokeStyle = "rgba(250,247,240,.6)"; c.lineWidth = Math.max(0.8, w * 0.045); c.beginPath();
-    for (const l of [-0.24, -0.06]) { c.moveTo(-w * 0.28, h * l); c.lineTo(w * 0.28, h * l); }
-    c.moveTo(-w * 0.02, h * 0.27); c.quadraticCurveTo(w * 0.08, h * 0.1, w * 0.13, h * 0.27); c.quadraticCurveTo(w * 0.18, h * 0.36, w * 0.28, h * 0.2); c.stroke();
-  }
-  c.restore();
-}
-
-const SIGNATURE = "M10 130C40 40 78 20 70 92C64 146 38 172 34 148C30 118 96 96 120 104C140 111 112 142 126 142C146 142 150 104 164 104C176 104 160 140 176 140C196 140 204 60 222 46C236 36 214 142 232 142C250 142 258 108 276 106C292 105 276 140 294 140C318 140 330 112 400 96";
-function drawSignature(c, W, H, p) {
-  const s = Math.min(W / 560, H / 300, 1.25);
-  c.save(); c.translate((W - 410 * s) / 2, (H - 190 * s) / 2); c.scale(s, s); c.lineCap = c.lineJoin = "round";
-  c.strokeStyle = rgb(GOLD); c.lineWidth = 2; c.beginPath(); c.moveTo(-10, 178); c.lineTo(420, 178); c.stroke();
-  c.strokeStyle = rgb(INK); c.lineWidth = 5; c.setLineDash([1300, 1300]); c.lineDashOffset = 1300 * (1 - p); c.stroke(new Path2D(SIGNATURE));
-  c.restore();
-}
-
-const ICONS = { sent: FileText, signed: CheckCircle2, month: CalendarDays, quick: Clock };
+const COVER = 3600, CALENDAR = 5200, PAGE = 4800, TURN = 520;
+const TONE = { signed: "var(--c-forest)", withdrawn: "#8C8371", rejected: "var(--c-rust)", returned: "var(--c-earth)", waiting: "var(--c-gold)", sent: "var(--c-ink-soft)" };
+const OUTCOME_ICON = { signed: CheckCircle2, withdrawn: Undo2, rejected: XCircle, returned: MessageSquareText, waiting: Clock, sent: Send };
+const FIGURE_ICON = { sent: FileText, signed: CheckCircle2, month: CalendarDays, quick: Clock };
+// Empty, then four steps of the same gold, light to dark.
+const SHADE = ["rgba(15,26,46,.055)", "#E4CFA6", "#D0AC73", "#B8894A", "#8C6430"];
+const ON_SHADE = ["rgba(15,26,46,.62)", "#0F1A2E", "#0F1A2E", "#0F1A2E", "#FAF7F0"];
 const firstName = n => String(n || "").trim().split(/\s+/)[0] || "Hello";
+const initials = n => String(n).split(/\s+/).map(w => w.match(/[\p{L}\p{N}]/u)?.[0] || "").join("").slice(0, 2).toUpperCase();
+
+const CSS = `
+.my { --out: cubic-bezier(.16,1,.3,1); }
+.my ::selection { background: rgba(184,137,74,.3); }
+.my button:focus-visible { outline: 2px solid var(--c-gold); outline-offset: 2px; }
+.my-page { animation: myPage .6s var(--out) both; }
+.my-page.leaving { animation: myTurn ${TURN}ms cubic-bezier(.5,0,.75,0) both; z-index: 3; pointer-events: none; }
+.my-rise { animation: myRise .7s var(--out) both; animation-delay: calc(var(--d, 0ms) + 240ms); }
+.my-cell { animation: myCell .45s var(--out) both; animation-delay: var(--d, 0ms); }
+.my-grow { transform-origin: left; animation: myGrow .9s var(--out) both; animation-delay: var(--d, 0ms); }
+.my-wipe { animation: myWipe 1.3s var(--out) .35s both; }
+.my-draw { stroke-dasharray: 1; stroke-dashoffset: 1; animation: myDraw var(--t, .9s) ease-in-out var(--d, 0ms) forwards; }
+.my-hand { transform-box: view-box; transform-origin: 120px 120px; animation: myHand 1.7s cubic-bezier(.3,.9,.3,1) .45s both; }
+.my-fan { animation: myFan .9s var(--out) var(--d, 0ms) both; }
+@keyframes myFan { from { transform: none; } to { transform: translateX(var(--x)) rotate(var(--r)); } }
+@keyframes myPage { from { transform: translateY(10px) scale(.985); } to { transform: none; } }
+/* The turned page stays solid, so two pages are never read through each other. */
+@keyframes myTurn { to { transform: translate(-145%, -4%) rotate(-5deg); } }
+@keyframes myRise { from { transform: translateY(16px); opacity: 0; } to { transform: none; opacity: 1; } }
+@keyframes myCell { from { transform: scale(.3); opacity: 0; } to { transform: none; opacity: 1; } }
+@keyframes myGrow { from { transform: scaleX(0); } to { transform: none; } }
+@keyframes myWipe { from { clip-path: inset(0 100% 0 0 round 8px); } to { clip-path: inset(0 0 0 0 round 8px); } }
+@keyframes myDraw { to { stroke-dashoffset: 0; } }
+@keyframes myHand { from { transform: rotate(0deg); } to { transform: rotate(var(--turn)); } }
+.my[data-paused="true"] * { animation-play-state: paused !important; }
+@media (prefers-reduced-motion: reduce) {
+  .my * { animation-duration: .01ms !important; animation-delay: 0ms !important; }
+}
+`;
+
+// A number that counts up to its value when its page opens.
+function Count({ to }) {
+  const [v, setV] = useState(0);
+  useEffect(() => {
+    if (window.matchMedia?.("(prefers-reduced-motion: reduce)").matches) { setV(to); return; }
+    let frame = 0; const from = performance.now();
+    const tick = now => { const p = Math.min(1, Math.max(0, (now - from - 150) / 1300)); setV(Math.round((1 - (1 - p) ** 4) * to)); if (p < 1) frame = requestAnimationFrame(tick); };
+    frame = requestAnimationFrame(tick);
+    return () => cancelAnimationFrame(frame);
+  }, [to]);
+  return <span className="tabular-nums" aria-label={to.toLocaleString("en-IN")}>{v.toLocaleString("en-IN")}</span>;
+}
+
+// ---- the picture on each page ----
+function YearCalendar({ months }) {
+  const total = months.reduce((a, m) => a + m.days.filter(x => x?.count).length, 0), n = months.length;
+  let k = 0;
+  return (
+    <div className="w-full">
+      <div className={"grid gap-x-4 gap-y-4 sm:gap-x-7 sm:gap-y-6 " + (n === 1 ? "grid-cols-1 max-w-[260px] mx-auto" : n === 2 || n === 4 ? "grid-cols-2 max-w-[420px] mx-auto" : n > 6 ? "grid-cols-3 sm:grid-cols-4" : "grid-cols-3")}>
+        {months.map(m => (
+          <div key={m.name} className="min-w-0">
+            <div className="flex items-baseline justify-between gap-1 mb-1.5 text-xs sm:text-sm">
+              <span className="font-medium"><span className="sm:hidden">{m.name.slice(0, 3)}</span><span className="hidden sm:inline">{m.name}</span></span>
+              <span className="tabular-nums opacity-70">{m.count.toLocaleString("en-IN")}</span>
+            </div>
+            <div className="grid grid-cols-7 gap-[2px] sm:gap-[3px]">
+              {m.days.map((x, i) => !x ? <span key={i} /> : (
+                <span key={i} className="block aspect-square rounded-[2px] sm:rounded-[3px] relative" style={{ backgroundColor: SHADE[0] }}>
+                  {x.count > 0 && <span className="my-cell absolute inset-0 rounded-[inherit]" style={{ backgroundColor: SHADE[x.level], "--d": `${250 + Math.round(2300 * k++ / total)}ms` }} />}
+                </span>
+              ))}
+            </div>
+          </div>
+        ))}
+      </div>
+      <div className="mt-4 sm:mt-6 flex items-center justify-end gap-1.5 text-xs opacity-80">
+        Fewer {SHADE.slice(1).map(c => <span key={c} className="w-3 h-3 rounded-[3px]" style={{ backgroundColor: c }} />)} More
+      </div>
+    </div>
+  );
+}
+
+function OutcomeBar({ parts }) {
+  const total = parts.reduce((a, p) => a + p.count, 0);
+  return (
+    <div className="w-full">
+      <div className="my-wipe flex gap-[3px] h-14 sm:h-20 rounded-lg overflow-hidden">
+        {parts.map(p => <div key={p.key} style={{ flex: `${p.count / total} 0 6px`, backgroundColor: TONE[p.key] }} />)}
+      </div>
+      <ul className="mt-4 sm:mt-7">
+        {parts.map((p, i) => { const Icon = OUTCOME_ICON[p.key]; return (
+          <li key={p.key} className="my-rise flex items-center gap-3 py-2 sm:py-3 border-b last:border-b-0" style={{ borderColor: "var(--c-ink-10)", "--d": `${500 + i * 110}ms` }}>
+            <Icon size={18} className="shrink-0" style={{ color: TONE[p.key] }} />
+            <span className="flex-1 text-sm sm:text-base">{p.label}</span>
+            <span className="font-display text-xl sm:text-2xl tabular-nums">{p.count.toLocaleString("en-IN")}</span>
+          </li>
+        ); })}
+      </ul>
+    </div>
+  );
+}
+
+function WallCalendar({ name, days, day }) {
+  return (
+    <div className="w-full max-w-[470px] mx-auto">
+      <div className="font-display text-lg sm:text-2xl mb-2 sm:mb-3">{name}</div>
+      <div className="grid grid-cols-7 gap-1 sm:gap-1.5 text-center">
+        {["Mon", "Tue", "Wed", "Thu", "Fri", "Sat", "Sun"].map(w => <div key={w} className="text-[11px] sm:text-xs opacity-70 pb-1">{w}</div>)}
+        {days.map((x, i) => !x ? <span key={i} /> : (
+          <div key={i} className="relative h-[clamp(26px,4.3vh,36px)] sm:h-[clamp(36px,5.6vh,50px)] rounded-md flex items-center justify-center text-xs sm:text-sm tabular-nums" style={{ backgroundColor: SHADE[0], color: ON_SHADE[0] }}>
+            {x.count > 0 && <span className="my-cell absolute inset-0 rounded-md flex items-center justify-center font-medium" style={{ backgroundColor: SHADE[x.level], color: ON_SHADE[x.level], "--d": `${250 + x.day * 34}ms` }}>{x.day}</span>}
+            {!x.count && x.day}
+            {x.day === day && (
+              <svg viewBox="0 0 100 100" preserveAspectRatio="none" className="absolute -inset-[7px] sm:-inset-[9px] z-10 overflow-visible" style={{ width: "calc(100% + 16px)", height: "calc(100% + 16px)" }} aria-hidden="true">
+                <path className="my-draw" pathLength="1" style={{ "--d": "1700ms", "--t": ".85s" }} vectorEffect="non-scaling-stroke" fill="none" stroke="var(--c-ink)" strokeWidth="2.5" strokeLinecap="round"
+                  d="M70 9C44 -3 8 14 6 50C5 82 34 97 58 94C86 90 97 66 93 42C89 18 62 4 36 11" />
+              </svg>
+            )}
+          </div>
+        ))}
+      </div>
+    </div>
+  );
+}
+
+// One turn of the dial is a day.
+function DayClock({ share }) {
+  const point = (h, r) => { const a = h / 24 * 2 * Math.PI; return [120 + r * Math.sin(a), 120 - r * Math.cos(a)]; };
+  return (
+    <figure className="w-full max-w-[min(210px,30vh)] sm:max-w-[min(380px,44vh)] mx-auto">
+      <svg viewBox="0 0 240 240" className="w-full block" aria-hidden="true">
+        <circle cx="120" cy="120" r="112" fill="var(--c-cream)" stroke="var(--c-ink-18)" />
+        <g transform="rotate(-90 120 120)">
+          <circle className="my-sector" cx="120" cy="120" r="34" fill="none" stroke="#DDBF8D" strokeWidth="68" pathLength="100" strokeDasharray="100 100" strokeDashoffset="100" />
+        </g>
+        <style>{`.my-sector { animation: mySector 1.7s cubic-bezier(.3,.9,.3,1) .45s both; } @keyframes mySector { from { stroke-dashoffset: 100; } to { stroke-dashoffset: ${100 - share * 100}; } }`}</style>
+        {[...Array(24)].map((_, h) => { const [a, b] = point(h, 105), [c, d] = point(h, h % 6 ? 100 : 94); return <line key={h} x1={a} y1={b} x2={c} y2={d} stroke="var(--c-ink)" strokeWidth={h % 6 ? 1 : 2} strokeLinecap="round" opacity={h % 6 ? 0.45 : 1} />; })}
+        {[[0, "24"], [6, "6"], [12, "12"], [18, "18"]].map(([h, t]) => { const [x, y] = point(h, 81); return <text key={t} x={x} y={y} textAnchor="middle" dominantBaseline="central" fontSize="13" fontWeight="500" fill="var(--c-ink)">{t}</text>; })}
+        <line className="my-hand" style={{ "--turn": `${share * 360}deg` }} x1="120" y1="120" x2="120" y2="58" stroke="var(--c-ink)" strokeWidth="4" strokeLinecap="round" />
+        <circle cx="120" cy="120" r="7" fill="var(--c-ink)" />
+      </svg>
+      <figcaption className="text-center text-xs sm:text-sm opacity-70 mt-2 sm:mt-4">Hours, one full turn is a day</figcaption>
+    </figure>
+  );
+}
+
+function PeopleRows({ rows, teams }) {
+  return (
+    <ul className="w-full space-y-4 sm:space-y-7">
+      {rows.map((r, i) => (
+        <li key={r.label} className="my-rise flex items-center gap-3 sm:gap-4" style={{ "--d": `${250 + i * 120}ms` }}>
+          <span className="w-10 h-10 sm:w-12 sm:h-12 rounded-full shrink-0 flex items-center justify-center text-sm font-medium" aria-hidden="true"
+            style={i === 0 ? { backgroundColor: "var(--c-gold)", color: "var(--c-ink)" } : { backgroundColor: "var(--c-paper-2)", color: "var(--c-ink)" }}>
+            {teams || r.label === "Others" ? <Building2 size={18} /> : initials(r.label)}
+          </span>
+          <div className="flex-1 min-w-0">
+            <div className="flex items-baseline justify-between gap-3">
+              <span className="text-sm sm:text-base font-medium truncate">{r.label}</span>
+              <span className="font-display text-xl sm:text-2xl tabular-nums">{r.count.toLocaleString("en-IN")}</span>
+            </div>
+            <div className="mt-1.5 h-2 rounded-full overflow-hidden" style={{ backgroundColor: "rgba(15,26,46,.07)" }}>
+              <div className="my-grow h-full rounded-full" style={{ width: `${r.share * 100}%`, backgroundColor: i === 0 ? "var(--c-gold)" : "#CDBE9F", "--d": `${400 + i * 120}ms` }} />
+            </div>
+          </div>
+        </li>
+      ))}
+    </ul>
+  );
+}
+
+function Picture({ page }) {
+  if (page.kind === "cover") return <SampleDocuments />;
+  if (page.kind === "calendar") return <YearCalendar months={page.months} />;
+  if (page.kind === "outcome") return <OutcomeBar parts={page.parts} />;
+  if (page.kind === "month") return <WallCalendar {...page} />;
+  if (page.kind === "clock") return <DayClock share={page.share} />;
+  return <PeopleRows rows={page.rows} teams={page.teams} />;
+}
+
+// A sheet of SignFlow's paper with its corner turned down, like the mark.
+function Sheet({ leaving, children }) {
+  return (
+    <div className={"my-page absolute inset-0 " + (leaving ? "leaving" : "z-[2]")} aria-hidden={leaving || undefined}>
+      <div className="card relative w-full h-full overflow-hidden" style={{ boxShadow: "0 18px 44px -22px rgba(15,26,46,.32)" }}>{children}</div>
+      <svg width="40" height="40" viewBox="0 0 40 40" className="absolute -top-px -right-px" aria-hidden="true">
+        <path d="M0 0H40V40Z" fill="var(--c-cream)" />
+        <path d="M.5 .5V30Q.5 39.500 10 39.500H39.500Z" fill="var(--c-paper-2)" stroke="rgba(15,26,46,.16)" strokeLinejoin="round" />
+      </svg>
+    </div>
+  );
+}
 
 export function MyYearStory({ data, user, next, onNext, onClose }) {
   useScrollLock();
-  useEscapeKey(true, onClose);
   // The page keeps a strip free for its scroll bar; this screen has none.
   useEffect(() => {
     const html = document.documentElement, was = html.style.scrollbarGutter;
     html.style.scrollbarGutter = "auto";
     return () => { html.style.scrollbarGutter = was; };
   }, []);
+  const name = firstName(user.name);
   const story = useMemo(() => buildStory(data), [data]);
-  const of = useMemo(() => assignSheets(story), [story]);
-  const times = useMemo(() => [HELLO, FIRST, ...story.scenes.map(() => EACH), LEAVE], [story]);
-  const [ended, setEnded] = useState(false);
+  const pages = useMemo(() => [{ kind: "cover", word: name + ",", line: "this was your year." }, ...story.pages, { kind: "end" }], [story, name]);
+  const END = pages.length - 1;
+  const [at, setAt] = useState({ now: 0, was: null, run: 0 });
   const [paused, setPaused] = useState(false);
-  const [round, setRound] = useState(0);
-  const canvas = useRef(null), texts = useRef([]), bars = useRef([]), clock = useRef(0), stopped = useRef(false);
+  const bars = useRef([]), stopped = useRef(false);
   stopped.current = paused;
+  const go = to => setAt(a => (to < 0 || to > END || to === a.now ? a : { now: to, was: a.now, run: a.run + (to < a.now ? 1 : 0) }));
 
+  // The page's own clock. Paused, or in a hidden tab, it stands still.
   useEffect(() => {
-    if (ended) return;
-    const el = canvas.current, c = el.getContext("2d"), E = times.length - 1, total = times.reduce((a, b) => a + b, 0);
-    const calm = window.matchMedia?.("(prefers-reduced-motion: reduce)").matches;
-    let map = null, frame = 0, last = performance.now();
-    const colour = (i, k) => {
-      if (k < 0) return GOLD;
-      const s = story.scenes[k], g = of[k][i];
-      return g < 0 ? SAND : s.groups[g].tone ? TONES[s.groups[g].tone] : s.best === g ? GOLD : SAND;
-    };
-    const paint = (at) => {
-      let i = 0, s = 0; while (i < E && at >= s + times[i]) s += times[i++];
-      let t = at - s; if (calm) t = i === E ? 0 : times[i] * 0.75;
-      const W = el.clientWidth, H = el.clientHeight, r = window.devicePixelRatio || 1;
-      if (!W || !H) return;
-      if (!map || map.W !== W || map.H !== H) { map = place(story, of, W, H); el.width = Math.round(W * r); el.height = Math.round(H * r); }
-      c.setTransform(r, 0, 0, r, 0, 0); c.clearRect(0, 0, W, H);
-      if (i === 0) { c.globalAlpha = 1 - clamp((t - (HELLO - 350)) / 300); drawSignature(c, W, H, inOut(clamp((t - 200) / 1700))); c.globalAlpha = 1; }
-      else for (let k = 0; k < story.sheets; k++) {
-        const f = k / story.sheets, B = map.spots[i - 1][k];
-        if (i === 1) {
-          const p = out(clamp((t - f * 1900) / 650)); if (p <= 0) continue;
-          drawSheet(c, B.x, B.y - (1 - p) * H * 0.5, B.w, GOLD, clamp(p * 2.5), (1 - p) * ((k % 7) - 3) * 0.13);
-        } else {
-          const A = map.spots[i - 2][k], p = inOut(clamp((t - f * 500) / (i === E ? 500 : 800))), m = Math.sin(p * Math.PI);
-          const shown = (A.gone ? 0 : 1) + ((B.gone ? 0 : 1) - (A.gone ? 0 : 1)) * p;
-          if (shown > 0.01) drawSheet(c, A.x + (B.x - A.x) * p, A.y + (B.y - A.y) * p - m * H * 0.03, A.w + (B.w - A.w) * p,
-            i === E ? mix(colour(k, E - 3), GOLD, p) : mix(colour(k, i - 3), colour(k, i - 2), p), shown, m * ((k % 5) - 2) * 0.09);
-        }
-      }
-      if (i >= 2 && i < E) {
-        c.fillStyle = rgb(INK); c.globalAlpha = clamp((t - 1050) / 350) * (1 - clamp((t - (EACH - 160)) / 160));
-        const size = W < 420 ? 12 : 14;
-        for (const l of map.labels[i - 2]) { c.textAlign = l.a; c.font = `${l.b ? 600 : 400} ${size}px 'IBM Plex Sans', system-ui, sans-serif`; c.fillText(l.t, l.x, l.y); }
-        c.globalAlpha = 1;
-      }
-      texts.current.forEach((x, j) => {
-        if (!x) return;
-        const p = j === i ? out(clamp((t - 100) / 450)) : 0, q = j === i ? clamp((t - (times[i] - 240)) / 220) : 0;
-        x.style.opacity = p * (1 - q); x.style.transform = `translateY(${(1 - p) * 14}px)`; x.setAttribute("aria-hidden", String(j !== i));
-        const num = x.querySelector("[data-n]");
-        if (num && j === i) num.textContent = Math.round(out(clamp((t - 120) / (i === 1 ? 2300 : 1000))) * num.dataset.n).toLocaleString("en-IN");
-      });
-      bars.current.forEach((b, j) => { if (b) b.style.width = `${(j < i ? 1 : j > i ? 0 : clamp((at - s) / times[i])) * 100}%`; });
-    };
-    const tick = (now) => {
-      if (!stopped.current) clock.current += Math.min(60, now - last);   // a hidden tab does not run ahead
+    bars.current.forEach((b, i) => { if (b) b.style.transform = `scaleX(${i < at.now ? 1 : 0})`; });
+    if (at.now === END) return;
+    const kind = pages[at.now].kind, length = kind === "cover" ? COVER : kind === "calendar" ? CALENDAR : PAGE;
+    let spent = 0, last = performance.now(), frame = 0;
+    const tick = now => {
+      if (!stopped.current) spent += Math.min(60, now - last);
       last = now;
-      if (clock.current >= total) { setEnded(true); return; }
-      paint(clock.current); frame = requestAnimationFrame(tick);
+      const b = bars.current[at.now]; if (b) b.style.transform = `scaleX(${Math.min(1, spent / length)})`;
+      if (spent >= length) go(at.now + 1); else frame = requestAnimationFrame(tick);
     };
     frame = requestAnimationFrame(tick);
     return () => cancelAnimationFrame(frame);
-  }, [ended, round, story, of, times]);
+  }, [at.now, at.run, pages]);
+  // The page that has been turned stays only while it is moving.
+  useEffect(() => {
+    if (at.was == null) return;
+    const t = setTimeout(() => setAt(a => ({ ...a, was: null })), TURN);
+    return () => clearTimeout(t);
+  }, [at.now, at.was]);
 
-  const again = () => { clock.current = 0; setPaused(false); setEnded(false); setRound(r => r + 1); };
-  const name = firstName(user.name);
-  const label = "text-[10px] sm:text-xs tracking-widest uppercase opacity-60";
-  const scene = (s, i) => (
-    <div key={i} ref={x => { texts.current[i + 1] = x; }} className="absolute inset-x-0 top-0 lg:top-1/2" style={{ opacity: 0 }}>
-      <div className="lg:-translate-y-1/2">
-        <div className={label}>{s.kicker}</div>
-        {s.word
-          ? <div className="font-display mt-1 leading-[1.05] text-4xl sm:text-5xl lg:text-6xl break-words">{s.word}</div>
-          : <div className="font-display mt-1 leading-none text-6xl sm:text-7xl lg:text-8xl" data-n={s.number}>0</div>}
-        <div className="font-display mt-2 text-xl sm:text-2xl lg:text-3xl leading-tight">{s.line}</div>
-        {s.legend ? (
-          <div className="mt-3 sm:mt-5 grid grid-cols-2 lg:grid-cols-1 gap-x-4 gap-y-1 sm:gap-y-2 text-sm">
-            {s.groups.map(g => (
-              <div key={g.label} className="flex items-center gap-2.5">
-                <span className="w-3 h-4 rounded-sm shrink-0" style={{ backgroundColor: rgb(TONES[g.tone]) }} />
-                <span className="font-medium">{g.count.toLocaleString("en-IN")}</span><span className="opacity-70">{g.label}</span>
+  // Keyboard and screen readers start inside the story, with no button singled out.
+  const box = useRef(null);
+  useEffect(() => { box.current?.focus({ preventScroll: true }); }, []);
+  const keys = useRef(null);
+  keys.current = e => { if (e.key === "ArrowRight") go(at.now + 1); if (e.key === "ArrowLeft") go(at.now - 1); };
+  useEffect(() => { const f = e => keys.current(e); window.addEventListener("keydown", f); return () => window.removeEventListener("keydown", f); }, []);
+  useEscapeKey(true, onClose);
+
+  const ended = at.now === END, left = END - at.now;
+  const sheet = i => {
+    const p = pages[i], leaving = i !== at.now;
+    return (
+      <Sheet key={i + "-" + (leaving ? at.run - (at.was > at.now ? 1 : 0) : at.run)} leaving={leaving}>
+        {p.kind === "end" ? (
+          <div className="h-full flex flex-col p-5 sm:p-10 lg:p-14">
+            <div className="flex-1 min-h-0 overflow-y-auto flex flex-col lg:grid lg:grid-cols-[4fr_6fr] lg:items-center gap-4 sm:gap-10 lg:gap-14 [justify-content:safe_center]">
+              <div>
+                <h1 className="my-rise font-display text-3xl sm:text-5xl lg:text-6xl leading-[1.05] [text-wrap:balance] pr-6 lg:pr-0">Thank{"\u00a0"}you, {name}</h1>
+                <p className="my-rise mt-3 text-base sm:text-lg" style={{ "--d": "80ms", color: "rgba(15,26,46,.72)" }}>That was your {story.year} on SignFlow.</p>
               </div>
-            ))}
+              <dl className="grid grid-cols-2 gap-x-3 gap-y-3.5 sm:gap-x-10 sm:gap-y-10">
+                {story.figures.map((f, k) => { const Icon = FIGURE_ICON[f.icon]; return (
+                  <div key={f.icon} className="my-rise flex gap-2.5 sm:gap-4 min-w-0" style={{ "--d": `${160 + k * 90}ms` }}>
+                    <span className="w-8 h-8 sm:w-12 sm:h-12 rounded-lg shrink-0 flex items-center justify-center" style={{ backgroundColor: "var(--c-gold)", color: "var(--c-cream)" }}><Icon size={18} /></span>
+                    <div className="min-w-0 flex flex-col-reverse justify-end">
+                      <dt className="text-xs sm:text-sm mt-0.5" style={{ color: "rgba(15,26,46,.72)" }}>{f.label}</dt>
+                      <dd className="font-display text-lg sm:text-4xl leading-tight break-words">{f.value}</dd>
+                    </div>
+                  </div>
+                ); })}
+              </dl>
+            </div>
+            <div className="my-rise shrink-0 mt-3 sm:mt-8 pt-3 sm:pt-7 border-t flex flex-col lg:flex-row lg:items-center gap-3 sm:gap-4" style={{ borderColor: "var(--c-ink-10)", "--d": "560ms" }}>
+              <div className="flex-1 font-display text-lg sm:text-2xl leading-snug">{next ? next.text : "Nothing is waiting for you. You are all caught up."}</div>
+              <div className="flex flex-wrap gap-2 lg:flex-row-reverse">
+                {next && <button className="btn-primary text-sm" onClick={() => onNext(next.tab)}>{next.button} <ArrowRight size={14} /></button>}
+                <button className={next ? "btn-ghost text-sm max-sm:!hidden" : "btn-primary text-sm"} onClick={onClose}>Go to my dashboard</button>
+                <button className="btn-ghost text-sm" onClick={() => { setPaused(false); setAt(a => ({ now: 0, was: a.now, run: a.run + 1 })); }}><RotateCcw size={14} /> Watch again</button>
+              </div>
+            </div>
           </div>
-        ) : s.note && <div className="mt-2 sm:mt-3 text-sm opacity-60">{s.note}</div>}
-      </div>
-    </div>
-  );
+        ) : (
+          <div className="h-full flex flex-col lg:grid lg:grid-cols-[4fr_6fr] lg:items-center gap-5 lg:gap-14 p-5 sm:p-10 lg:p-14">
+            <div className="shrink-0 pr-6 lg:pr-0">
+              <div className={"my-rise font-display break-words " + (p.number != null ? "leading-[.95] text-7xl lg:text-8xl" : "leading-[1.04] text-5xl sm:text-6xl")}>{p.number != null ? <Count to={p.number} /> : p.word}</div>
+              <div className="my-rise font-display mt-2 lg:mt-3 text-2xl lg:text-3xl leading-tight [text-wrap:balance]" style={{ "--d": "90ms" }}>{p.line}</div>
+              {p.note && <p className="my-rise mt-2 lg:mt-4 text-sm sm:text-base max-w-[34ch]" style={{ "--d": "180ms", color: "rgba(15,26,46,.72)" }}>{p.note}</p>}
+            </div>
+            <div className="flex-1 min-h-0 min-w-0 flex items-center justify-center"><Picture page={p} /></div>
+          </div>
+        )}
+      </Sheet>
+    );
+  };
 
   return (
-    <div className="fixed inset-0 z-[60] flex flex-col overflow-y-auto" style={{ backgroundColor: "var(--c-cream)", color: "var(--c-ink)" }}
+    <div ref={box} tabIndex={-1} className="my fixed inset-0 z-[60] flex flex-col overflow-hidden outline-none" data-paused={paused} style={{ backgroundColor: "var(--c-cream)", color: "var(--c-ink)" }}
       role="dialog" aria-modal="true" aria-label={`Your ${story.year} on SignFlow`}>
+      <style>{CSS}</style>
       <header className="border-b shrink-0" style={{ borderColor: "var(--c-ink-10)", backgroundColor: "var(--c-paper)", paddingTop: "env(safe-area-inset-top, 0px)" }}>
-        <div className="max-w-7xl mx-auto px-4 sm:px-6 md:px-10 py-3 sm:py-4 flex items-center gap-3">
+        <div className="max-w-6xl mx-auto px-4 sm:px-6 py-3 flex items-center gap-3">
           <img src="/icons/icon-192.v2.png" alt="" className="w-8 h-8 rounded-md shrink-0" />
-          <div className="min-w-0 flex-1">
-            <div className="font-display text-base sm:text-lg leading-tight truncate">HQHB · SignFlow</div>
-            <div className="text-[9px] sm:text-[10px] tracking-widest uppercase opacity-50">Your {story.year}</div>
-          </div>
-          {!ended && (
-            <button className="btn-ghost text-sm" onClick={() => setPaused(p => !p)} aria-label={paused ? "Play" : "Pause"}>
-              {paused ? <Play size={15} /> : <Pause size={15} />}<span className="hidden sm:inline">{paused ? "Play" : "Pause"}</span>
-            </button>
-          )}
-          <button className="btn-primary text-sm" onClick={onClose} autoFocus>{ended ? <><X size={15} /> Close</> : <><SkipForward size={15} /> Skip</>}</button>
+          <div className="font-display text-base sm:text-lg leading-tight min-w-0 flex-1 truncate">My {story.year}</div>
+          <button className="btn-primary text-sm" onClick={onClose}>{ended ? <><X size={15} /> Close</> : <><SkipForward size={15} /> Skip</>}</button>
         </div>
       </header>
 
-      {!ended ? (
-        <div className="flex-1 w-full max-w-7xl mx-auto px-4 sm:px-6 md:px-10 py-4 sm:py-8 flex flex-col min-h-[480px]">
-          <div className="flex gap-1.5 mb-5 sm:mb-8" aria-hidden="true">
-            {times.slice(0, -1).map((_, i) => (
+      <main className="flex-1 min-h-0 w-full max-w-6xl mx-auto px-4 sm:px-6 pt-4 sm:pt-8 flex flex-col">
+        <div className="relative flex-1 min-h-0 max-h-[820px] lg:max-h-[640px] my-auto w-full">
+          {/* what is left of the stack */}
+          {[2, 1].map(k => left >= k && <div key={k} className="card absolute inset-0" style={{ transform: `translateY(${k * 8}px) scaleX(${1 - k * 0.018})`, zIndex: 0, backgroundColor: k === 2 ? "#F1ECDF" : "#F6F2E8" }} />)}
+          {[at.now, ...(at.was != null && at.was !== at.now ? [at.was] : [])].map(sheet)}
+        </div>
+        <nav className="shrink-0 pt-7 pb-4 sm:pb-6 flex items-center gap-2 sm:gap-3" aria-label="Pages" style={{ visibility: ended ? "hidden" : "visible", paddingBottom: "max(1rem, env(safe-area-inset-bottom, 0px))" }}>
+          <button className="btn-ghost px-2.5" onClick={() => go(at.now - 1)} disabled={at.now === 0} style={{ opacity: at.now === 0 ? 0.35 : 1 }} aria-label="Previous page"><ChevronLeft size={17} /></button>
+          <button className="btn-ghost px-2.5" onClick={() => setPaused(p => !p)} aria-label={paused ? "Play" : "Pause"}>{paused ? <Play size={17} /> : <Pause size={17} />}</button>
+          <div className="flex-1 flex gap-1.5" aria-hidden="true">
+            {pages.slice(0, END).map((_, i) => (
               <div key={i} className="h-1 flex-1 rounded-full overflow-hidden" style={{ backgroundColor: "var(--c-ink-10)" }}>
-                <div ref={b => { bars.current[i] = b; }} className="h-full" style={{ width: 0, backgroundColor: "var(--c-gold)" }} />
+                <div ref={b => { bars.current[i] = b; }} className="h-full rounded-full" style={{ backgroundColor: "var(--c-gold)", transform: "scaleX(0)", transformOrigin: "left" }} />
               </div>
             ))}
           </div>
-          <div className="flex-1 min-h-0 flex flex-col lg:grid lg:grid-cols-[5fr_7fr] gap-4 lg:gap-12">
-            <div className="relative h-[205px] sm:h-[250px] lg:h-auto shrink-0">
-              <div ref={x => { texts.current[0] = x; }} className="absolute inset-x-0 top-0 lg:top-1/2" style={{ opacity: 0 }}>
-                <div className="lg:-translate-y-1/2">
-                  <div className={label}>SignFlow, {story.year}</div>
-                  <div className="font-display mt-1 leading-[1.05] text-5xl sm:text-6xl lg:text-7xl break-words">{name},</div>
-                  <div className="font-display mt-2 text-xl sm:text-2xl lg:text-3xl">this was your year.</div>
-                </div>
-              </div>
-              {[story.first, ...story.scenes].map(scene)}
-            </div>
-            <div className="card flex-1 min-h-[220px] relative overflow-hidden"><canvas ref={canvas} className="absolute inset-0 w-full h-full" aria-hidden="true" /></div>
-          </div>
-        </div>
-      ) : (
-        <div className="flex-1 w-full max-w-7xl mx-auto px-4 sm:px-6 md:px-10 py-8 sm:py-12 flex flex-col justify-center anim-in">
-          <div className={label}>Your {story.year}</div>
-          <h1 className="font-display mt-1 text-3xl sm:text-4xl md:text-5xl lg:text-6xl leading-[1.05]">Thank you, {name}</h1>
-          <div className="mt-6 sm:mt-8 grid grid-cols-2 lg:grid-cols-4 gap-3 sm:gap-5">
-            {story.tiles.map(t => { const Icon = ICONS[t.icon]; return (
-              <div key={t.icon} className="card p-4 sm:p-6 min-w-0">
-                <div className="w-10 h-10 sm:w-11 sm:h-11 rounded-lg flex items-center justify-center mb-4 sm:mb-7" style={{ backgroundColor: "var(--c-gold)", color: "var(--c-cream)" }}><Icon size={20} /></div>
-                <div className="font-display text-2xl sm:text-4xl leading-tight break-words">{typeof t.value === "number" ? t.value.toLocaleString("en-IN") : t.value}</div>
-                <div className="text-xs sm:text-sm opacity-60 mt-1">{t.label}</div>
-              </div>
-            ); })}
-          </div>
-          <div className="card mt-3 sm:mt-5 p-4 sm:p-6 flex flex-col md:flex-row md:items-center gap-4">
-            <div className="flex-1 font-display text-lg sm:text-xl leading-snug">{next ? next.text : "Nothing is waiting for you. You are all caught up."}</div>
-            <div className="flex flex-wrap gap-2">
-              <button className="btn-ghost text-sm" onClick={again}><RotateCcw size={14} /> Watch again</button>
-              <button className={next ? "btn-ghost text-sm" : "btn-primary text-sm"} onClick={onClose}>Go to my dashboard</button>
-              {next && <button className="btn-gold text-sm" onClick={() => onNext(next.tab)}>{next.button} <ArrowRight size={14} /></button>}
-            </div>
-          </div>
-        </div>
-      )}
+          <button className="btn-ghost px-2.5" onClick={() => go(at.now + 1)} aria-label="Next page"><ChevronRight size={17} /></button>
+        </nav>
+      </main>
     </div>
   );
 }

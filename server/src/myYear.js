@@ -8,6 +8,8 @@
 const IST = 19800000, DAY = 86400000;
 export const yearStart = (y) => Date.UTC(y, 0, 1) - IST;
 const monthOf = (t) => new Date(Number(t) + IST).getUTCMonth();
+const dayOf = (t) => new Date(Number(t) + IST).toISOString().slice(5, 10);          // "MM-DD", Indian time
+const median = (a) => { const s = [...a].sort((x, y) => x - y), m = s.length >> 1; return s.length % 2 ? s[m] : Math.round((s[m - 1] + s[m]) / 2); };
 const SIGNED = ["approved", "approved_pending"];
 
 const buckets = (list) => list.reduce((b, ms) => (b[ms <= DAY ? 0 : ms <= 3 * DAY ? 1 : 2]++, b), [0, 0, 0]);
@@ -55,13 +57,49 @@ export function shapeYear({ userId, year, sent = [], signed = [], rejected = [],
     people = forOthers.map((s) => s.team_name);
   }
   const months = Array(12).fill(0);
-  for (const t of when) months[monthOf(t)]++;
+  const days = {};
+  for (const t of when) { months[monthOf(t)]++; days[dayOf(t)] = (days[dayOf(t)] || 0) + 1; }
   return {
     available: true, year, mode, total: when.length,
     outcome: outcome.filter(([, n]) => n > 0),
-    months,
+    months, days,
     speed: times.length ? buckets(times) : null,
+    usual: times.length ? median(times) : null,             // half were quicker than this, in ms
     people: people.length ? top3(people) : null,
     sent: sent.length, signed: mine.size,
   };
+}
+
+// ---- who did most ----
+// Three things worth thanking a person for. Small numbers prove nothing, so a
+// person needs at least MIN documents, and at most half of those compared are
+// praised (the top three where there are six or more; nobody when there is one).
+// The figures are counted exactly as in the person's own story above.
+const MIN = 20;
+export function rankYear({ sent = [], signed = [] }) {
+  const byUser = new Map();                                   // signer → (document → their last signature)
+  for (const s of signed) {
+    if (!byUser.has(s.signer)) byUser.set(s.signer, new Map());
+    const m = byUser.get(s.signer), o = m.get(s.request_id);
+    if (!o || Number(s.signed_at) > Number(o.signed_at)) m.set(s.request_id, s);
+  }
+  const most = [], quick = [];
+  for (const [id, m] of byUser) {
+    most.push([id, m.size]);
+    const times = [...m.values()].filter((s) => s.requestor_id !== id).map((s) => Number(s.signed_at) - Number(s.started_at));
+    if (times.length >= MIN) quick.push([id, median(times)]);
+  }
+  const out = new Map();
+  const award = (kind, list, better) => {
+    const places = Math.min(3, Math.floor(list.length / 2));
+    for (const [id, value] of list) {
+      const rank = 1 + list.filter(([, v]) => better(v, value)).length;    // equal figures share a place
+      if (rank <= places) out.set(id, [...(out.get(id) || []), { kind, rank, value }]);
+    }
+  };
+  award("signed", most.filter(([, n]) => n >= MIN), (a, b) => a > b);
+  award("quick", quick, (a, b) => a < b);
+  award("sent", sent.map((r) => [r.id, Number(r.n)]).filter(([, n]) => n >= MIN), (a, b) => a > b);
+  for (const list of out.values()) list.sort((a, b) => a.rank - b.rank);   // the best place leads
+  return out;
 }

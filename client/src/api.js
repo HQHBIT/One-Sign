@@ -368,6 +368,7 @@ export const api = {
   markFeatureSeen(id) { return this.fetch("/api/whats-new/seen", { method: "POST", body: JSON.stringify({ id }) }); },
   // My 2026: the signed-in person's own year (HQHB) — { available, show, id, … }
   myYear() { return this.fetch("/api/my-year"); },
+  myPraise() { return this.fetch("/api/my-year/praise"); },
   // ---------- "Recommend changes" (HQHB only) ----------
   // The approver whose turn it is sends the request back with what to change.
   recommendChanges(id, recommendation) {
