@@ -366,6 +366,8 @@ export const api = {
   // ---------- What's new: which feature videos this user has been shown ----------
   whatsNew() { return this.fetch("/api/whats-new"); },                       // { seen: [id], joinedAt }
   markFeatureSeen(id) { return this.fetch("/api/whats-new/seen", { method: "POST", body: JSON.stringify({ id }) }); },
+  // My 2026: the signed-in person's own year (HQHB) — { available, show, id, … }
+  myYear() { return this.fetch("/api/my-year"); },
   // ---------- "Recommend changes" (HQHB only) ----------
   // The approver whose turn it is sends the request back with what to change.
   recommendChanges(id, recommendation) {
