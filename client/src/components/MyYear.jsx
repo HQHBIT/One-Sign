@@ -60,14 +60,15 @@ const CSS = `
 .my button:focus-visible { outline: 2px solid var(--c-gold); outline-offset: 2px; }
 .my-page { animation: myPage .6s var(--out) both; }
 .my-page.leaving { animation: myTurn ${TURN}ms cubic-bezier(.5,0,.75,0) both; z-index: 3; pointer-events: none; }
-.my-rise { animation: myRise .7s var(--out) both; animation-delay: var(--d, 0ms); }
+.my-rise { animation: myRise .7s var(--out) both; animation-delay: calc(var(--d, 0ms) + 240ms); }
 .my-cell { animation: myCell .45s var(--out) both; animation-delay: var(--d, 0ms); }
 .my-grow { transform-origin: left; animation: myGrow .9s var(--out) both; animation-delay: var(--d, 0ms); }
 .my-wipe { animation: myWipe 1.3s var(--out) .35s both; }
 .my-draw { stroke-dasharray: 1; stroke-dashoffset: 1; animation: myDraw var(--t, .9s) ease-in-out var(--d, 0ms) forwards; }
 .my-hand { transform-box: view-box; transform-origin: 120px 120px; animation: myHand 1.7s cubic-bezier(.3,.9,.3,1) .45s both; }
 @keyframes myPage { from { transform: translateY(10px) scale(.985); } to { transform: none; } }
-@keyframes myTurn { to { transform: translate(-7%, -3%) rotate(-3deg); opacity: 0; } }
+/* The turned page stays solid, so two pages are never read through each other. */
+@keyframes myTurn { to { transform: translate(-145%, -4%) rotate(-5deg); } }
 @keyframes myRise { from { transform: translateY(16px); opacity: 0; } to { transform: none; opacity: 1; } }
 @keyframes myCell { from { transform: scale(.3); opacity: 0; } to { transform: none; opacity: 1; } }
 @keyframes myGrow { from { transform: scaleX(0); } to { transform: none; } }
@@ -302,28 +303,28 @@ export function MyYearStory({ data, user, next, onNext, onClose }) {
       <Sheet key={i + "-" + (leaving ? at.run - (at.was > at.now ? 1 : 0) : at.run)} leaving={leaving}>
         {p.kind === "end" ? (
           <div className="h-full flex flex-col p-5 sm:p-10 lg:p-14">
-            <div className="flex-1 min-h-0 overflow-y-auto flex flex-col lg:grid lg:grid-cols-[4fr_6fr] lg:items-center gap-5 sm:gap-10 lg:gap-14 [justify-content:safe_center]">
+            <div className="flex-1 min-h-0 overflow-y-auto flex flex-col lg:grid lg:grid-cols-[4fr_6fr] lg:items-center gap-4 sm:gap-10 lg:gap-14 [justify-content:safe_center]">
               <div>
                 <h1 className="my-rise font-display text-3xl sm:text-5xl lg:text-6xl leading-[1.05] [text-wrap:balance] pr-6 lg:pr-0">Thank{"\u00a0"}you, {name}</h1>
                 <p className="my-rise mt-3 text-base sm:text-lg" style={{ "--d": "80ms", color: "rgba(15,26,46,.72)" }}>That was your {story.year} on SignFlow.</p>
               </div>
-              <dl className="grid grid-cols-2 gap-x-3 gap-y-5 sm:gap-x-10 sm:gap-y-10">
+              <dl className="grid grid-cols-2 gap-x-3 gap-y-3.5 sm:gap-x-10 sm:gap-y-10">
                 {story.figures.map((f, k) => { const Icon = FIGURE_ICON[f.icon]; return (
                   <div key={f.icon} className="my-rise flex gap-2.5 sm:gap-4 min-w-0" style={{ "--d": `${160 + k * 90}ms` }}>
-                    <span className="w-9 h-9 sm:w-12 sm:h-12 rounded-lg shrink-0 flex items-center justify-center" style={{ backgroundColor: "var(--c-gold)", color: "var(--c-cream)" }}><Icon size={19} /></span>
+                    <span className="w-8 h-8 sm:w-12 sm:h-12 rounded-lg shrink-0 flex items-center justify-center" style={{ backgroundColor: "var(--c-gold)", color: "var(--c-cream)" }}><Icon size={18} /></span>
                     <div className="min-w-0 flex flex-col-reverse justify-end">
                       <dt className="text-xs sm:text-sm mt-0.5" style={{ color: "rgba(15,26,46,.72)" }}>{f.label}</dt>
-                      <dd className="font-display text-xl sm:text-4xl leading-tight break-words">{f.value}</dd>
+                      <dd className="font-display text-lg sm:text-4xl leading-tight break-words">{f.value}</dd>
                     </div>
                   </div>
                 ); })}
               </dl>
             </div>
-            <div className="my-rise shrink-0 mt-5 sm:mt-8 pt-4 sm:pt-7 border-t flex flex-col lg:flex-row lg:items-center gap-3 sm:gap-4" style={{ borderColor: "var(--c-ink-10)", "--d": "560ms" }}>
+            <div className="my-rise shrink-0 mt-3 sm:mt-8 pt-3 sm:pt-7 border-t flex flex-col lg:flex-row lg:items-center gap-3 sm:gap-4" style={{ borderColor: "var(--c-ink-10)", "--d": "560ms" }}>
               <div className="flex-1 font-display text-lg sm:text-2xl leading-snug">{next ? next.text : "Nothing is waiting for you. You are all caught up."}</div>
               <div className="flex flex-wrap gap-2 lg:flex-row-reverse">
                 {next && <button className="btn-primary text-sm" onClick={() => onNext(next.tab)}>{next.button} <ArrowRight size={14} /></button>}
-                <button className={next ? "btn-ghost text-sm" : "btn-primary text-sm"} onClick={onClose}>Go to my dashboard</button>
+                <button className={next ? "btn-ghost text-sm max-sm:!hidden" : "btn-primary text-sm"} onClick={onClose}>Go to my dashboard</button>
                 <button className="btn-ghost text-sm" onClick={() => { setPaused(false); setAt(a => ({ now: 0, was: a.now, run: a.run + 1 })); }}><RotateCcw size={14} /> Watch again</button>
               </div>
             </div>
