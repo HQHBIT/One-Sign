@@ -69,6 +69,8 @@ import { RecommendationHistory } from "./components/RecommendationHistory.jsx";
 import { setDeploymentOrg, isHqhbBox } from "./lib/deployment.js";
 import { FileDrop, asInputEvent, guardWindowFileDrops } from "./components/FileDrop.jsx";
 import { WhatsNewOnSignIn, WhatsNewLibrary } from "./components/WhatsNew.jsx";
+import { MyYearStory, useMyYear } from "./components/MyYear.jsx";
+import { nextStep } from "./lib/myYear.js";
 import { useHrmsDocuments, hrmsTiles, HrmsDocumentsList, connectedTab } from "./components/HrmsDocuments.jsx";
 import { rememberHrmsReturn, returnToHrmsIfDue, isHrmsContext, isHrmsReturnDue, leaveHrmsDocument, cameFrom, cameFromName } from "./lib/hrmsReturn.js";
 import { HrmsDocumentOnly } from "./components/HrmsDocumentOnly.jsx";
@@ -535,7 +537,7 @@ export default function App() {
         <HrmsDocumentOnly user={user} req={deepLinkReq} closed={docClosed} onLeave={leaveDoc} />
       ) : (
         <Shell
-          user={user} orgId={orgId}
+          user={user} orgId={orgId} documentOpen={!!deepLinkReq}
           users={users} teams={teams} requests={requests} emails={emails}
           notifs={notifs} onOpenNotification={openNotification} openRequest={openRequestById}
           onMarkAllNotifsRead={markAllNotifsRead} onToggleEmailNotifs={toggleEmailNotifications}
@@ -721,6 +723,18 @@ function Shell(props) {
   // Bumped by the Home button — remounts the active role view, which resets its
   // internal tab state back to "home" (the dashboard) from any sub-view.
   const [homeKey, setHomeKey] = useState(0);
+  // The list a role view opens on when it mounts ("home" unless My 2026 sent
+  // the person straight to what is waiting for them).
+  const [startTab, setStartTab] = useState("home");
+  // My 2026: the person's own year, once after sign-in and from the profile menu.
+  const myYear = useMyYear(user, needsSig || !!props.documentOpen);
+  const myOwn = props.requests.filter(r => r.requestorId === user.id);
+  const afterStory = nextStep({
+    role: user.role,
+    turn: props.requests.filter(r => isMyTurn(r, user.id, user.signingAuthorityTeams)).length,
+    returned: myOwn.filter(r => r.status === "changes_requested").length,
+    open: myOwn.filter(r => r.status === "pending").length,
+  });
 
   // require signature for requestor & approver on first login
   useEffect(() => {
@@ -765,15 +779,16 @@ function Shell(props) {
         onChangePassword={() => setChangingPwd(true)}
         onBiometric={() => setBioOpen(true)}
         onDelegation={(user.role === "executive" || user.role === "admin") ? () => setDelegationOpen(true) : null}
-        onHome={() => setHomeKey(k => k + 1)}
+        onHome={() => { setStartTab("home"); setHomeKey(k => k + 1); }}
         onInstall={install.supported ? handleInstall : null}
         onHelp={() => setHelpOpen(true)}
+        onMyYear={myYear.open}
         onWhatsNew={() => setWhatsNewOpen(true)} />
       <main className="max-w-7xl mx-auto px-4 sm:px-6 md:px-10 py-6 sm:py-8">
         <InstallBanner install={install} onInstall={handleInstall} />
-        {user.role === "requestor" && <RequestorView key={homeKey} {...props} />}
-        {(user.role === "approver" || user.role === "executive") && <ApproverView key={homeKey} {...props} />}
-        {user.role === "executive_assistant" && <ExecutiveAssistantView key={homeKey} PersonalView={RequestorView} ReviewDrawer={ApproveDrawer} {...props} />}
+        {user.role === "requestor" && <RequestorView key={homeKey} {...props} startTab={startTab} />}
+        {(user.role === "approver" || user.role === "executive") && <ApproverView key={homeKey} {...props} startTab={startTab} />}
+        {user.role === "executive_assistant" && <ExecutiveAssistantView key={homeKey} PersonalView={RequestorView} ReviewDrawer={ApproveDrawer} {...props} startTab={startTab} />}
         {user.role === "admin" && <AdminView key={homeKey} {...props} />}
       </main>
       {needsSig && (
@@ -804,10 +819,12 @@ function Shell(props) {
       )}
       {bioOpen && <BiometricModal user={user} notify={notify} onClose={() => setBioOpen(false)} />}
       {delegationOpen && <DelegationSettings user={user} notify={notify} onClose={() => setDelegationOpen(false)} />}
-      {/* Sign-in order: the mandatory signature first, then any new-feature
-          videos, then the Face ID offer. */}
-      <WhatsNewOnSignIn user={user} hold={needsSig} onActive={setWhatsNewPlaying} />
-      <BiometricPrompt notify={notify} hold={needsSig || whatsNewPlaying} />
+      {/* Sign-in order: the mandatory signature first, then My 2026, then any
+          new-feature videos, then the Face ID offer. */}
+      {myYear.playing && <MyYearStory data={myYear.data} user={user} next={afterStory} onClose={myYear.close}
+        onNext={tab => { myYear.close(); setStartTab(tab); setHomeKey(k => k + 1); }} />}
+      <WhatsNewOnSignIn user={user} hold={needsSig || !myYear.settled} onActive={setWhatsNewPlaying} />
+      <BiometricPrompt notify={notify} hold={needsSig || !myYear.settled || whatsNewPlaying} />
       {helpOpen && <HelpGuide onClose={() => setHelpOpen(false)} />}
       {whatsNewOpen && <WhatsNewLibrary user={user} onClose={() => setWhatsNewOpen(false)} />}
       {iosSheet && <IosInstallSheet onClose={() => setIosSheet(false)} />}
@@ -1154,7 +1171,7 @@ function MyWorkflows({ teams, notify, back, onUse }) {
 // ============================================================
 function RequestorView(props) {
   const { user, requests } = props;
-  const [tab, setTab] = useState("home");
+  const [tab, setTab] = useState(props.startTab || "home");
   const [newType, setNewType] = useState(null); // pre-selected request type when opening NewRequest
   const [presetTpl, setPresetTpl] = useState(null); // saved workflow being used for a new request
   const my = requests.filter(r => r.requestorId === user.id && r.status !== "withdrawn");
@@ -1955,7 +1972,7 @@ function PreviewDrawer({ req, onClose, users, teams, user, fullPage = false }) {
 // ============================================================
 function ApproverView(props) {
   const { user, requests, teams, users, notify, approveRequest, rejectRequest, recommendChanges, undoApproval } = props;
-  const [tab, setTab] = useState("home");
+  const [tab, setTab] = useState(props.startTab || "home");
   const [newType, setNewType] = useState(null);
   const [presetTpl, setPresetTpl] = useState(null); // saved workflow being used for a new request
   // "Awaiting your approval" sits first on the home screen; this opens the
