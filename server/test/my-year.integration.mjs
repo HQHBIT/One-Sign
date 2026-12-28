@@ -51,6 +51,7 @@ try {
   eq([d.mode, d.total, d.sent, d.signed], ["send", 11, 11, 0], "the sender: 11 sent, last year's left out");
   eq(d.outcome, [["signed", 6], ["withdrawn", 1], ["rejected", 2], ["returned", 1], ["waiting", 1]], "what happened to them");
   eq(d.months, [0, 0, 0, 0, 0, 0, 0, 4, 1, 3, 2, 1], "by month, Indian time"); eq(d.speed, [3, 1, 2], "how quickly they were signed");
+  eq(d.usual, 16 * H, "the usual wait is the middle one"); eq(Object.fromEntries(Object.entries(d.days).sort()), { "08-03": 4, "09-07": 1, "10-01": 1, "10-02": 2, "11-05": 1, "11-07": 1, "12-01": 1 }, "day by day");
   eq(d.people, [["MY " + A, 4], ["MY " + B, 2]], "who gave the last signature");
   ck(d.show === true && d.id === "my-2026", "opens by itself the first time");
   d = await get(BASE, A); eq([d.mode, d.total, d.signed], ["sign", 5, 5], "first signer: their five only"); eq(d.speed, [2, 1, 2], "first signer's own speed"); eq(d.people, [["My Year Team " + T, 5]], "who they signed for");

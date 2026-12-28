@@ -8,6 +8,8 @@
 const IST = 19800000, DAY = 86400000;
 export const yearStart = (y) => Date.UTC(y, 0, 1) - IST;
 const monthOf = (t) => new Date(Number(t) + IST).getUTCMonth();
+const dayOf = (t) => new Date(Number(t) + IST).toISOString().slice(5, 10);          // "MM-DD", Indian time
+const median = (a) => { const s = [...a].sort((x, y) => x - y), m = s.length >> 1; return s.length % 2 ? s[m] : Math.round((s[m - 1] + s[m]) / 2); };
 const SIGNED = ["approved", "approved_pending"];
 
 const buckets = (list) => list.reduce((b, ms) => (b[ms <= DAY ? 0 : ms <= 3 * DAY ? 1 : 2]++, b), [0, 0, 0]);
@@ -55,12 +57,14 @@ export function shapeYear({ userId, year, sent = [], signed = [], rejected = [],
     people = forOthers.map((s) => s.team_name);
   }
   const months = Array(12).fill(0);
-  for (const t of when) months[monthOf(t)]++;
+  const days = {};
+  for (const t of when) { months[monthOf(t)]++; days[dayOf(t)] = (days[dayOf(t)] || 0) + 1; }
   return {
     available: true, year, mode, total: when.length,
     outcome: outcome.filter(([, n]) => n > 0),
-    months,
+    months, days,
     speed: times.length ? buckets(times) : null,
+    usual: times.length ? median(times) : null,             // half were quicker than this, in ms
     people: people.length ? top3(people) : null,
     sent: sent.length, signed: mine.size,
   };

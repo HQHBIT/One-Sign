@@ -1,84 +1,90 @@
 // ============================================================
-//   MY YEAR — turns one person's figures into the scenes of the story
+//   MY YEAR — turns one person's figures into the pages of the story
 //   ------------------------------------------------------------
-//   One small sheet stands for one document (or, for very busy people, for a
-//   few). Every scene regroups the same sheets. Numbers shown as text are
-//   always the exact figures, never counted from the sheets.
+//   Pure: figures in, pages out. A page is left out when there is too little
+//   behind it to say anything true.
 // ============================================================
 export const MONTHS = ["January", "February", "March", "April", "May", "June", "July", "August", "September", "October", "November", "December"];
-export const MAX_SHEETS = 300;
+const HOUR = 3600000, DAY = 24 * HOUR;
+const sum = a => a.reduce((x, y) => x + y, 0);
 const plural = (n, one, many = one + "s") => (n === 1 ? one : many);
+const docs = n => plural(n, "document");
+const fmt = n => n.toLocaleString("en-IN");
+export const ordinal = n => n + (n % 100 >= 11 && n % 100 <= 13 ? "th" : ["th", "st", "nd", "rd"][n % 10] || "th");
 
-/** Share `sheets` between groups in proportion to `counts`; nothing non-zero disappears. */
-export function shareOut(counts, sheets) {
-  const total = counts.reduce((a, b) => a + b, 0);
-  if (!total) return counts.map(() => 0);
-  const raw = counts.map(c => c * sheets / total);
-  const out = raw.map((x, i) => (counts[i] ? Math.max(1, Math.floor(x)) : 0));
-  let left = sheets - out.reduce((a, b) => a + b, 0);
-  const order = raw.map((x, i) => [x - Math.floor(x), i]).filter(([, i]) => counts[i]).sort((a, b) => b[0] - a[0]);
-  for (let k = 0; left > 0; k++, left--) out[order[k % order.length][1]]++;
-  while (left < 0) { out[out.indexOf(Math.max(...out))]--; left++; }
-  return out;
+/** A length of time the way a person would say it. */
+export function spoken(ms) {
+  if (ms < HOUR) { const m = Math.max(1, Math.round(ms / 60000)); return `${m} ${plural(m, "minute")}`; }
+  if (ms < 2 * DAY) { const h = Math.round(ms / HOUR); return `${h} ${plural(h, "hour")}`; }
+  const d = Math.round(ms / DAY); return `${d} days`;
+}
+
+/** One month as calendar rows, Monday first: { day, count, level 0–4 }; null pads the first week. */
+export function monthGrid(year, month, days, max) {
+  const lead = (new Date(Date.UTC(year, month, 1)).getUTCDay() + 6) % 7, n = new Date(Date.UTC(year, month + 1, 0)).getUTCDate();
+  return [...Array(lead).fill(null), ...Array.from({ length: n }, (_, i) => {
+    const count = days[`${String(month + 1).padStart(2, "0")}-${String(i + 1).padStart(2, "0")}`] || 0;
+    return { day: i + 1, count, level: count ? Math.max(1, Math.ceil(4 * count / Math.max(4, max))) : 0 };
+  })];
 }
 
 const LABEL = {
-  send: { signed: "signed", withdrawn: "withdrawn", rejected: "rejected", returned: "sent back to you", waiting: "still waiting" },
-  sign: { signed: "signed by you", returned: "sent back for changes", rejected: "rejected" },
-  both: { signed: "signed by you", sent: "sent to others", returned: "sent back for changes", rejected: "rejected" },
+  send: { signed: "Signed", withdrawn: "Withdrawn by you", rejected: "Rejected", returned: "Sent back to you", waiting: "Still waiting" },
+  sign: { signed: "Signed", returned: "Sent back for changes", rejected: "Rejected" },
+  both: { signed: "Signed by you", sent: "Sent to others", returned: "Sent back for changes", rejected: "Rejected" },
 };
-const TONE = { signed: "forest", withdrawn: "sand", rejected: "rust", returned: "earth", waiting: "gold", sent: "ink" };
 
 export function buildStory(d) {
-  const n = d.total, per = Math.max(1, Math.ceil(n / MAX_SHEETS)), sheets = Math.ceil(n / per);
-  const did = { send: "sent", sign: "answered", both: "sent or signed" }[d.mode];
-  const docs = c => plural(c, "document");
-  const scenes = [];
-  const add = (s, counts, room) => {
-    const total = counts.reduce((a, b) => a + b, 0);
-    const own = shareOut(counts, room == null ? sheets : Math.max(counts.filter(Boolean).length, Math.min(room, Math.round(total / per))));
-    scenes.push({ ...s, groups: s.groups.map((g, i) => ({ ...g, count: counts[i], sheets: own[i] })) });
-  };
-
-  add({
-    layout: "wall", legend: true, kicker: d.mode === "send" ? "What happened to them" : d.mode === "sign" ? "What you decided" : "Your part in them",
-    number: d.outcome[0][1],
-    line: d.outcome[0][0] === "signed" ? (d.mode === "send" ? (d.outcome[0][1] === 1 ? "was signed" : "were signed") : "signed by you") : LABEL[d.mode][d.outcome[0][0]],
-    groups: d.outcome.map(([k]) => ({ label: LABEL[d.mode][k], tone: TONE[k] })),
-  }, d.outcome.map(x => x[1]));
-
+  const n = d.total, max = Math.max(0, ...Object.values(d.days)), used = Object.keys(d.days).length, pages = [];
   const first = d.months.findIndex(Boolean), last = 11 - [...d.months].reverse().findIndex(Boolean), best = d.months.indexOf(Math.max(...d.months));
-  const busy = n >= 10 && last > first;
-  if (busy) add({
-    layout: "columns", best: best - first, kicker: "Your busiest month", word: MONTHS[best], line: `${d.months[best]} ${docs(d.months[best])}`,
-    groups: d.months.slice(first, last + 1).map((_, i) => ({ label: MONTHS[first + i].slice(0, 3) })),
-  }, d.months.slice(first, last + 1));
 
-  // The next two are about signed documents only: the other sheets step aside.
-  const room = d.outcome[0][0] === "signed" ? scenes[0].groups[0].sheets : 0;
-  const sum = a => a.reduce((x, y) => x + y, 0);
-  const quick = d.speed && sum(d.speed) >= 5 && d.speed[0] > 0 && room >= 3;
-  if (quick) add({
-    layout: "columns", best: 0, subset: true, kicker: d.mode === "send" ? "How quickly they were signed" : "How quickly you signed",
-    number: d.speed[0], line: "signed within a day", note: `Out of ${sum(d.speed)} signed ${docs(sum(d.speed))}.`,
-    groups: ["Within a day", "1 to 3 days", "Longer"].map(label => ({ label })),
-  }, d.speed, room);
-  const named = d.people?.filter(([k]) => k !== "Others") || [];
-  if (named.length && sum(d.people.map(p => p[1])) >= 5 && room >= d.people.length) add({
-    layout: "rows", best: 0, subset: true, kicker: d.mode === "send" ? "Who completed most of them" : "Who you signed for most",
-    word: d.people[0][0], line: d.mode === "send" ? `gave the last signature on ${d.people[0][1]}` : `${d.people[0][1]} ${docs(d.people[0][1])}`,
-    groups: d.people.map(([label]) => ({ label })),
-  }, d.people.map(p => p[1]), room);
+  pages.push({
+    kind: "calendar", number: n, line: `${docs(n)} ${{ send: "sent", sign: "answered", both: "sent or signed" }[d.mode]}`,
+    note: used === 1 ? "All on one day." : `On ${used} different days.`,
+    months: d.months.slice(first, last + 1).map((count, i) => ({ name: MONTHS[first + i], count, days: monthGrid(d.year, first + i, d.days, max) })),
+  });
+
+  const [top, topCount] = d.outcome[0];
+  pages.push({
+    kind: "outcome", number: topCount,
+    line: top !== "signed" ? LABEL[d.mode][top].toLowerCase() : d.mode === "send" ? plural(topCount, "was signed", "were signed") : "signed by you",
+    note: topCount < n ? `Out of ${fmt(n)}.` : "Every one of them.",
+    parts: d.outcome.map(([key, count]) => ({ key, count, label: LABEL[d.mode][key] })),
+  });
+
+  const busy = n >= 10 && last > first;
+  if (busy) {
+    const days = monthGrid(d.year, best, d.days, max), peak = Math.max(...days.map(x => x?.count || 0)), day = peak > 1 ? days.find(x => x?.count === peak).day : null;
+    pages.push({
+      kind: "month", word: MONTHS[best], line: "was your busiest month",
+      note: `${fmt(d.months[best])} documents.` + (day ? ` The ${ordinal(day)} was the busiest day, with ${peak}.` : ""),
+      name: `${MONTHS[best]} ${d.year}`, days, day,
+    });
+  }
+
+  const timed = d.speed && d.usual != null && sum(d.speed) >= 5;
+  if (timed) pages.push({
+    kind: "clock", word: spoken(d.usual), line: d.mode === "send" ? "is the usual wait for a signature" : "is your usual time to sign",
+    note: d.speed[0] ? `${fmt(d.speed[0])} of ${fmt(sum(d.speed))} were signed within a day.` : `${fmt(d.speed[1])} of ${fmt(sum(d.speed))} were signed within three days.`, share: Math.min(1, d.usual / DAY),
+  });
+
+  if (d.people?.some(([k]) => k !== "Others") && sum(d.people.map(p => p[1])) >= 5) {
+    // "Others" is a remainder, never the headline, and always listed last.
+    const [name, count] = d.people[0], most = Math.max(...d.people.map(p => p[1]));
+    pages.push({
+      kind: "people", word: name, line: d.mode === "send" ? `completed ${fmt(count)} of your documents` : "is who you signed for most",
+      note: d.mode === "send" ? "By giving the last signature." : `${fmt(count)} ${docs(count)}.`, teams: d.mode !== "send",
+      rows: d.people.map(([label, c]) => ({ label, count: c, share: c / most })),
+    });
+  }
 
   return {
-    year: d.year, sheets, scenes,
-    first: { kicker: `In ${d.year}`, number: n, line: `${docs(n)} ${did}`, note: per === 1 ? "Each sheet is one document." : `Each sheet is about ${per} documents.` },
-    tiles: [
-      d.sent > 0 ? { icon: "sent", value: d.sent, label: `${docs(d.sent)} sent` } : { icon: "sent", value: n, label: `${docs(n)} answered` },
-      d.mode === "send" ? d.outcome[0][0] === "signed" && { icon: "signed", value: d.outcome[0][1], label: "signed" }
-        : d.signed > 0 && { icon: "signed", value: d.signed, label: "signed by you" },
+    year: d.year, pages,
+    figures: [
+      d.sent > 0 ? { icon: "sent", value: fmt(d.sent), label: `${docs(d.sent)} sent` } : { icon: "sent", value: fmt(n), label: `${docs(n)} answered` },
+      d.mode === "send" ? top === "signed" && { icon: "signed", value: fmt(topCount), label: "signed" } : d.signed > 0 && { icon: "signed", value: fmt(d.signed), label: "signed by you" },
       busy && { icon: "month", value: MONTHS[best], label: "busiest month" },
-      quick && { icon: "quick", value: d.speed[0], label: "signed within a day" },
+      timed && { icon: "quick", value: spoken(d.usual), label: d.mode === "send" ? "usual wait" : "usual time to sign" },
     ].filter(Boolean),
   };
 }
