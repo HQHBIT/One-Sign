@@ -52,7 +52,9 @@ const FIGURE_ICON = { sent: FileText, signed: CheckCircle2, month: CalendarDays,
 // Empty, then four steps of the same gold, light to dark.
 const SHADE = ["rgba(15,26,46,.055)", "#E4CFA6", "#D0AC73", "#B8894A", "#8C6430"];
 const ON_SHADE = ["rgba(15,26,46,.62)", "#0F1A2E", "#0F1A2E", "#0F1A2E", "#FAF7F0"];
-const firstName = n => String(n || "").trim().split(/\s+/)[0] || "Hello";
+// The whole name, as in the profile button: a first word alone is often only a title ("Mulla").
+const fullName = n => String(n || "").trim().replace(/\s+/g, " ") || "Hello";
+const isLong = t => String(t).length > 14;
 const initials = n => String(n).split(/\s+/).map(w => w.match(/[\p{L}\p{N}]/u)?.[0] || "").join("").slice(0, 2).toUpperCase();
 
 const CSS = `
@@ -245,7 +247,7 @@ export function MyYearStory({ data, user, next, onNext, onClose }) {
     html.style.scrollbarGutter = "auto";
     return () => { html.style.scrollbarGutter = was; };
   }, []);
-  const name = firstName(user.name);
+  const name = fullName(user.name);
   const story = useMemo(() => buildStory(data), [data]);
   const pages = useMemo(() => [{ kind: "cover", word: name + ",", line: "this was your year." }, ...story.pages, { kind: "end" }], [story, name]);
   const END = pages.length - 1;
@@ -294,7 +296,7 @@ export function MyYearStory({ data, user, next, onNext, onClose }) {
           <div className="h-full flex flex-col p-5 sm:p-10 lg:p-14">
             <div className="flex-1 min-h-0 overflow-y-auto flex flex-col lg:grid lg:grid-cols-[4fr_6fr] lg:items-center gap-4 sm:gap-10 lg:gap-14 [justify-content:safe_center]">
               <div>
-                <h1 className="my-rise font-display text-3xl sm:text-5xl lg:text-6xl leading-[1.05] [text-wrap:balance] pr-6 lg:pr-0">Thank{"\u00a0"}you, {name}</h1>
+                <h1 className={"my-rise font-display leading-[1.08] " + (isLong(name) ? "text-2xl sm:text-4xl lg:text-5xl" : "text-3xl sm:text-5xl lg:text-6xl") + " [text-wrap:balance] pr-6 lg:pr-0"}>Thank{"\u00a0"}you, {name}</h1>
                 <p className="my-rise mt-3 text-base sm:text-lg" style={{ "--d": "80ms", color: "rgba(15,26,46,.72)" }}>That was your {story.year} on SignFlow.</p>
               </div>
               <dl className="grid grid-cols-2 gap-x-3 gap-y-3.5 sm:gap-x-10 sm:gap-y-10">
@@ -321,7 +323,7 @@ export function MyYearStory({ data, user, next, onNext, onClose }) {
         ) : (
           <div className="h-full flex flex-col lg:grid lg:grid-cols-[4fr_6fr] lg:items-center gap-5 lg:gap-14 p-5 sm:p-10 lg:p-14">
             <div className="shrink-0 pr-6 lg:pr-0">
-              <div className={"my-rise font-display break-words " + (p.number != null ? "leading-[.95] text-7xl lg:text-8xl" : "leading-[1.04] text-5xl sm:text-6xl")}>{p.number != null ? <Count to={p.number} /> : p.word}</div>
+              <div className={"my-rise font-display break-words " + (p.number != null ? "leading-[.95] text-7xl lg:text-8xl" : "leading-[1.06] [text-wrap:balance] " + (isLong(p.word) ? "text-4xl sm:text-5xl" : "text-5xl sm:text-6xl"))}>{p.number != null ? <Count to={p.number} /> : p.word}</div>
               <div className="my-rise font-display mt-2 lg:mt-3 text-2xl lg:text-3xl leading-tight [text-wrap:balance]" style={{ "--d": "90ms" }}>{p.line}</div>
               {p.note && <p className="my-rise mt-2 lg:mt-4 text-sm sm:text-base max-w-[34ch]" style={{ "--d": "180ms", color: "rgba(15,26,46,.72)" }}>{p.note}</p>}
             </div>

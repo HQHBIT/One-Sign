@@ -2,7 +2,6 @@ import { useEffect, useState } from "react";
 import { ArrowRight, X } from "lucide-react";
 import { api } from "../api.js";
 import { isHqhbBox } from "../lib/deployment.js";
-import { greetName } from "../lib/format.js";
 import { praiseFor } from "../lib/praise.js";
 
 // ============================================================
@@ -63,7 +62,7 @@ export function PraiseCard({ data, user, onClose, onMyYear }) {
         <div className="flex items-start sm:items-center gap-4 sm:gap-7 flex-1 min-w-0">
           <Seal />
           <div className="min-w-0">
-            <h2 className="font-display text-2xl sm:text-4xl leading-tight pr-7 lg:pr-0">Well done, {greetName(user.name)}</h2>
+            <h2 className="font-display text-xl sm:text-3xl lg:text-4xl leading-tight [text-wrap:balance] pr-7 lg:pr-0">Well done, {user.name}</h2>
             <p className="mt-1.5 text-base sm:text-lg leading-snug [text-wrap:balance]">{p.text}</p>
             <p className="mt-1.5 text-sm" style={{ color: "rgba(15,26,46,.72)" }}>{p.thanks}</p>
             {onMyYear && <button className="btn-ghost text-sm mt-4 max-sm:!hidden" onClick={onMyYear}>See my {data.year} <ArrowRight size={14} /></button>}
