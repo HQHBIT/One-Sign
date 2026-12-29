@@ -4,6 +4,7 @@ import { api } from "../api.js";
 import { isHqhbBox } from "../lib/deployment.js";
 import { buildStory } from "../lib/myYear.js";
 import { SampleDocuments } from "./SampleDocuments.jsx";
+import { SignatureBackdrop } from "./SignatureBackdrop.jsx";
 import { useEscapeKey, useScrollLock } from "../lib/useBackHandler.js";
 
 // ============================================================
@@ -63,6 +64,12 @@ const CSS = `
 .my button:focus-visible { outline: 2px solid var(--c-gold); outline-offset: 2px; }
 .my-page { animation: myPage .6s var(--out) both; }
 .my-page.leaving { animation: myTurn ${TURN}ms cubic-bezier(.5,0,.75,0) both; z-index: 3; pointer-events: none; }
+/* Going back, the earlier page comes back from the left and lands on top. */
+.my-page.returning { animation: myReturn ${TURN}ms cubic-bezier(.22,.75,.3,1) both; z-index: 3; }
+.my-page.under { animation: none; }
+.my .my-side { min-height: 0 !important; padding: 0; background: var(--c-ink); color: #F0D3A2; border: 1px solid var(--c-gold); box-shadow: 0 8px 18px -8px rgba(15,26,46,.55); transition: background-color .15s, color .15s; }
+.my-side:hover { background: var(--c-ink-soft); color: #FBE9CB; }
+.my-side::after { content: ""; position: absolute; inset: -9px -3px; border-radius: 999px; }
 .my-rise { animation: myRise .7s var(--out) both; animation-delay: calc(var(--d, 0ms) + 240ms); }
 .my-cell { animation: myCell .45s var(--out) both; animation-delay: var(--d, 0ms); }
 .my-grow { transform-origin: left; animation: myGrow .9s var(--out) both; animation-delay: var(--d, 0ms); }
@@ -74,28 +81,32 @@ const CSS = `
 @keyframes myPage { from { transform: translateY(10px) scale(.985); } to { transform: none; } }
 /* The turned page stays solid, so two pages are never read through each other. */
 @keyframes myTurn { to { transform: translate(-145%, -4%) rotate(-5deg); } }
+@keyframes myReturn { from { transform: translate(-145%, -4%) rotate(-5deg); } to { transform: none; } }
 @keyframes myRise { from { transform: translateY(16px); opacity: 0; } to { transform: none; opacity: 1; } }
 @keyframes myCell { from { transform: scale(.3); opacity: 0; } to { transform: none; opacity: 1; } }
 @keyframes myGrow { from { transform: scaleX(0); } to { transform: none; } }
 @keyframes myWipe { from { clip-path: inset(0 100% 0 0 round 8px); } to { clip-path: inset(0 0 0 0 round 8px); } }
 @keyframes myDraw { to { stroke-dashoffset: 0; } }
 @keyframes myHand { from { transform: rotate(0deg); } to { transform: rotate(var(--turn)); } }
-.my[data-paused="true"] * { animation-play-state: paused !important; }
+/* Pause stops the picture being drawn, never the turning of a page. A page that
+   was read before, or is opened while paused, is shown complete ("still"). */
+.my[data-paused="true"] .my-page:not(.still) * { animation-play-state: paused !important; }
+.my-page.still * { animation-duration: .01ms !important; animation-delay: 0ms !important; }
 @media (prefers-reduced-motion: reduce) {
   .my * { animation-duration: .01ms !important; animation-delay: 0ms !important; }
 }
 `;
 
 // A number that counts up to its value when its page opens.
-function Count({ to }) {
-  const [v, setV] = useState(0);
+function Count({ to, still }) {
+  const [v, setV] = useState(still ? to : 0);
   useEffect(() => {
-    if (window.matchMedia?.("(prefers-reduced-motion: reduce)").matches) { setV(to); return; }
+    if (still || window.matchMedia?.("(prefers-reduced-motion: reduce)").matches) { setV(to); return; }
     let frame = 0; const from = performance.now();
     const tick = now => { const p = Math.min(1, Math.max(0, (now - from - 150) / 1300)); setV(Math.round((1 - (1 - p) ** 4) * to)); if (p < 1) frame = requestAnimationFrame(tick); };
     frame = requestAnimationFrame(tick);
     return () => cancelAnimationFrame(frame);
-  }, [to]);
+  }, [to, still]);
   return <span className="tabular-nums" aria-label={to.toLocaleString("en-IN")}>{v.toLocaleString("en-IN")}</span>;
 }
 
@@ -227,15 +238,30 @@ function Picture({ page }) {
 }
 
 // A sheet of SignFlow's paper with its corner turned down, like the mark.
-function Sheet({ leaving, children }) {
+// `motion`: "leaving" and "under" are the page being left, forward and back.
+function Sheet({ motion, still, signed, children }) {
   return (
-    <div className={"my-page absolute inset-0 " + (leaving ? "leaving" : "z-[2]")} aria-hidden={leaving || undefined}>
-      <div className="card relative w-full h-full overflow-hidden" style={{ boxShadow: "0 18px 44px -22px rgba(15,26,46,.32)" }}>{children}</div>
+    <div className={"my-page absolute inset-0 z-[2] " + motion + (still ? " still" : "")} aria-hidden={motion === "leaving" || motion === "under" || undefined}>
+      <div className="card relative w-full h-full overflow-hidden" style={{ boxShadow: "0 18px 44px -22px rgba(15,26,46,.32)" }}>
+        {signed && <SignatureBackdrop ink={0.09} />}
+        <div className="relative h-full">{children}</div>
+      </div>
       <svg width="40" height="40" viewBox="0 0 40 40" className="absolute -top-px -right-px" aria-hidden="true">
         <path d="M0 0H40V40Z" fill="var(--c-cream)" />
         <path d="M.5 .5V30Q.5 39.500 10 39.500H39.500Z" fill="var(--c-paper-2)" stroke="rgba(15,26,46,.16)" strokeLinejoin="round" />
       </svg>
     </div>
+  );
+}
+
+// Beside the page: in the margin on a wide screen, on the page's edge on a small one.
+function SideArrow({ side, onClick }) {
+  const left = side === "left", Icon = left ? ChevronLeft : ChevronRight;
+  return (
+    <button onClick={onClick} aria-label={left ? "Previous page" : "Next page"}
+      className={"my-side absolute top-1/2 -translate-y-1/2 z-[5] w-8 h-8 sm:w-11 sm:h-11 xl:w-12 xl:h-12 rounded-full flex items-center justify-center " + (left ? "-left-4 sm:-left-[22px] xl:-left-[72px]" : "-right-4 sm:-right-[22px] xl:-right-[72px]")}>
+      <Icon className="w-[18px] h-[18px] sm:w-[22px] sm:h-[22px]" />
+    </button>
   );
 }
 
@@ -251,11 +277,23 @@ export function MyYearStory({ data, user, next, onNext, onClose }) {
   const story = useMemo(() => buildStory(data), [data]);
   const pages = useMemo(() => [{ kind: "cover", word: name + ",", line: "this was your year." }, ...story.pages, { kind: "end" }], [story, name]);
   const END = pages.length - 1;
-  const [at, setAt] = useState({ now: 0, was: null, run: 0 });
-  const [paused, setPaused] = useState(false);
+  const [at, setAt] = useState({ now: 0, was: null, run: 0, back: false, still: false, wasStill: false });
+  const [hold, setHold] = useState(null);                    // null | "pause" (asked for) | "back" (reading an earlier page)
+  const paused = !!hold;
   const bars = useRef([]), stopped = useRef(false);
   stopped.current = paused;
-  const go = to => setAt(a => (to < 0 || to > END || to === a.now ? a : { now: to, was: a.now, run: a.run + (to < a.now ? 1 : 0) }));
+  const go = (to, still = false) => setAt(a => (to < 0 || to > END || to === a.now ? a : { now: to, was: a.now, run: a.run + (to < a.now ? 1 : 0), back: to < a.now, still, wasStill: a.still }));
+  // By hand. An earlier page waits to be read instead of moving on by itself;
+  // going forward again carries on, unless the person had pressed Pause.
+  const back = () => { if (at.now > 0) { setHold(h => h || "back"); go(at.now - 1, true); } };
+  const forward = () => { if (at.now < END) { if (hold === "back") setHold(null); go(at.now + 1, hold === "pause"); } };
+  const again = () => { setHold(null); setAt(a => ({ now: 0, was: a.now, run: a.run + 1, back: true, still: false, wasStill: a.still })); };
+  // The left and right side of the page itself work like the arrows.
+  const tapped = e => {
+    if (at.now === END || e.target.closest("button") || String(window.getSelection?.() || "")) return;
+    const r = e.currentTarget.getBoundingClientRect(), x = (e.clientX - r.left) / r.width;
+    if (x < 1 / 3) back(); else if (x > 2 / 3) forward();
+  };
 
   // The page's own clock. Paused, or in a hidden tab, it stands still.
   useEffect(() => {
@@ -283,15 +321,16 @@ export function MyYearStory({ data, user, next, onNext, onClose }) {
   const box = useRef(null);
   useEffect(() => { box.current?.focus({ preventScroll: true }); }, []);
   const keys = useRef(null);
-  keys.current = e => { if (e.key === "ArrowRight") go(at.now + 1); if (e.key === "ArrowLeft") go(at.now - 1); };
+  keys.current = e => { if (e.key === "ArrowRight") forward(); if (e.key === "ArrowLeft") back(); };
   useEffect(() => { const f = e => keys.current(e); window.addEventListener("keydown", f); return () => window.removeEventListener("keydown", f); }, []);
   useEscapeKey(true, onClose);
 
   const ended = at.now === END, left = END - at.now;
   const sheet = i => {
-    const p = pages[i], leaving = i !== at.now;
+    const p = pages[i], old = i !== at.now, wentBack = at.was != null && at.was > at.now, still = old ? at.wasStill : at.still;
     return (
-      <Sheet key={i + "-" + (leaving ? at.run - (at.was > at.now ? 1 : 0) : at.run)} leaving={leaving}>
+      <Sheet key={i + "-" + (old ? at.run - (wentBack ? 1 : 0) : at.run)} still={still} signed={p.kind === "cover"}
+        motion={old ? (wentBack ? "under" : "leaving") : at.back ? "returning" : ""}>
         {p.kind === "end" ? (
           <div className="h-full flex flex-col p-5 sm:p-10 lg:p-14">
             <div className="flex-1 min-h-0 overflow-y-auto flex flex-col lg:grid lg:grid-cols-[4fr_6fr] lg:items-center gap-4 sm:gap-10 lg:gap-14 [justify-content:safe_center]">
@@ -316,14 +355,14 @@ export function MyYearStory({ data, user, next, onNext, onClose }) {
               <div className="flex flex-wrap gap-2 lg:flex-row-reverse">
                 {next && <button className="btn-primary text-sm" onClick={() => onNext(next.tab)}>{next.button} <ArrowRight size={14} /></button>}
                 <button className={next ? "btn-ghost text-sm max-sm:!hidden" : "btn-primary text-sm"} onClick={onClose}>Go to my dashboard</button>
-                <button className="btn-ghost text-sm" onClick={() => { setPaused(false); setAt(a => ({ now: 0, was: a.now, run: a.run + 1 })); }}><RotateCcw size={14} /> Watch again</button>
+                <button className="btn-ghost text-sm" onClick={again}><RotateCcw size={14} /> Watch again</button>
               </div>
             </div>
           </div>
         ) : (
           <div className="h-full flex flex-col lg:grid lg:grid-cols-[4fr_6fr] lg:items-center gap-5 lg:gap-14 p-5 sm:p-10 lg:p-14">
-            <div className="shrink-0 pr-6 lg:pr-0">
-              <div className={"my-rise font-display break-words " + (p.number != null ? "leading-[.95] text-7xl lg:text-8xl" : "leading-[1.06] [text-wrap:balance] " + (isLong(p.word) ? "text-4xl sm:text-5xl" : "text-5xl sm:text-6xl"))}>{p.number != null ? <Count to={p.number} /> : p.word}</div>
+            <div className="shrink-0">
+              <div className={"my-rise font-display break-words pr-6 lg:pr-0 " + (p.number != null ? "leading-[.95] text-7xl lg:text-8xl" : "leading-[1.06] [text-wrap:balance] " + (isLong(p.word) ? "text-4xl sm:text-5xl" : "text-5xl sm:text-6xl"))}>{p.number != null ? <Count to={p.number} still={still} /> : p.word}</div>
               <div className="my-rise font-display mt-2 lg:mt-3 text-2xl lg:text-3xl leading-tight [text-wrap:balance]" style={{ "--d": "90ms" }}>{p.line}</div>
               {p.note && <p className="my-rise mt-2 lg:mt-4 text-sm sm:text-base max-w-[34ch]" style={{ "--d": "180ms", color: "rgba(15,26,46,.72)" }}>{p.note}</p>}
             </div>
@@ -338,7 +377,8 @@ export function MyYearStory({ data, user, next, onNext, onClose }) {
     <div ref={box} tabIndex={-1} className="my fixed inset-0 z-[60] flex flex-col overflow-hidden outline-none" data-paused={paused} style={{ backgroundColor: "var(--c-cream)", color: "var(--c-ink)" }}
       role="dialog" aria-modal="true" aria-label={`Your ${story.year} on SignFlow`}>
       <style>{CSS}</style>
-      <header className="border-b shrink-0" style={{ borderColor: "var(--c-ink-10)", backgroundColor: "var(--c-paper)", paddingTop: "env(safe-area-inset-top, 0px)" }}>
+      <SignatureBackdrop ink={0.24} />
+      <header className="relative border-b shrink-0" style={{ borderColor: "var(--c-ink-10)", backgroundColor: "var(--c-paper)", paddingTop: "env(safe-area-inset-top, 0px)" }}>
         <div className="max-w-6xl mx-auto px-4 sm:px-6 py-3 flex items-center gap-3">
           <img src="/icons/icon-192.v2.png" alt="" className="w-8 h-8 rounded-md shrink-0" />
           <div className="font-display text-base sm:text-lg leading-tight min-w-0 flex-1 truncate">My {story.year}</div>
@@ -346,23 +386,23 @@ export function MyYearStory({ data, user, next, onNext, onClose }) {
         </div>
       </header>
 
-      <main className="flex-1 min-h-0 w-full max-w-6xl mx-auto px-4 sm:px-6 pt-4 sm:pt-8 flex flex-col">
-        <div className="relative flex-1 min-h-0 max-h-[820px] lg:max-h-[640px] my-auto w-full">
+      <main className="relative flex-1 min-h-0 w-full max-w-6xl mx-auto px-5 sm:px-10 xl:px-16 pt-4 sm:pt-8 flex flex-col">
+        <div className="relative flex-1 min-h-0 max-h-[820px] lg:max-h-[640px] my-auto w-full" onClick={tapped}>
           {/* what is left of the stack */}
           {[2, 1].map(k => left >= k && <div key={k} className="card absolute inset-0" style={{ transform: `translateY(${k * 8}px) scaleX(${1 - k * 0.018})`, zIndex: 0, backgroundColor: k === 2 ? "#F1ECDF" : "#F6F2E8" }} />)}
           {[at.now, ...(at.was != null && at.was !== at.now ? [at.was] : [])].map(sheet)}
+          {at.now > 0 && <SideArrow side="left" onClick={back} />}
+          {!ended && <SideArrow side="right" onClick={forward} />}
         </div>
         <nav className="shrink-0 pt-7 pb-4 sm:pb-6 flex items-center gap-2 sm:gap-3" aria-label="Pages" style={{ visibility: ended ? "hidden" : "visible", paddingBottom: "max(1rem, env(safe-area-inset-bottom, 0px))" }}>
-          <button className="btn-ghost px-2.5" onClick={() => go(at.now - 1)} disabled={at.now === 0} style={{ opacity: at.now === 0 ? 0.35 : 1 }} aria-label="Previous page"><ChevronLeft size={17} /></button>
-          <button className="btn-ghost px-2.5" onClick={() => setPaused(p => !p)} aria-label={paused ? "Play" : "Pause"}>{paused ? <Play size={17} /> : <Pause size={17} />}</button>
-          <div className="flex-1 flex gap-1.5" aria-hidden="true">
+          <button className="btn-ghost px-2.5" style={{ backgroundColor: "var(--c-paper)" }} onClick={() => setHold(h => (h ? null : "pause"))} aria-label={paused ? "Play" : "Pause"}>{paused ? <Play size={17} /> : <Pause size={17} />}</button>
+          <div className="flex-1 flex items-center gap-1.5 self-stretch px-3 sm:px-4 rounded-md border" aria-hidden="true" style={{ backgroundColor: "var(--c-paper)", borderColor: "var(--c-ink-18)" }}>
             {pages.slice(0, END).map((_, i) => (
-              <div key={i} className="h-1 flex-1 rounded-full overflow-hidden" style={{ backgroundColor: "var(--c-ink-10)" }}>
+              <div key={i} className="h-1 flex-1 rounded-full overflow-hidden" style={{ backgroundColor: "#DAD6CC" }}>
                 <div ref={b => { bars.current[i] = b; }} className="h-full rounded-full" style={{ backgroundColor: "var(--c-gold)", transform: "scaleX(0)", transformOrigin: "left" }} />
               </div>
             ))}
           </div>
-          <button className="btn-ghost px-2.5" onClick={() => go(at.now + 1)} aria-label="Next page"><ChevronRight size={17} /></button>
         </nav>
       </main>
     </div>
