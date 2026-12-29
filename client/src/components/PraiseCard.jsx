@@ -23,11 +23,16 @@ export function usePraise(user) {
 }
 
 const CSS = `
+.btn-primary.praise-go { padding: 11px 20px; color: #F0D3A2; border-color: var(--c-gold); box-shadow: inset 0 0 0 2px var(--c-ink), inset 0 0 0 3px var(--c-gold), 0 8px 18px -8px var(--c-gold-deep); }
+.btn-primary.praise-go:hover:not(:disabled) { color: #FBE9CB; box-shadow: inset 0 0 0 2px var(--c-ink-soft), inset 0 0 0 3px #D9AE72, 0 10px 22px -8px var(--c-gold-deep); }
+.btn-primary.praise-go:focus-visible { outline: 2px solid var(--c-gold-deep); outline-offset: 3px; }
+.btn-primary.praise-go svg { transition: transform .15s; }
+.btn-primary.praise-go:hover svg { transform: translateX(3px); }
 .praise-seal { animation: praiseSeal .7s cubic-bezier(.16,1,.3,1) .25s both; }
 .praise-star { transform-box: fill-box; transform-origin: center; animation: praiseStar .6s cubic-bezier(.16,1,.3,1) .7s both; }
 @keyframes praiseSeal { from { transform: scale(1.7) rotate(-14deg); opacity: 0; } to { transform: none; opacity: 1; } }
 @keyframes praiseStar { from { transform: scale(0) rotate(-40deg); } to { transform: none; } }
-@media (prefers-reduced-motion: reduce) { .praise-seal, .praise-star { animation-duration: .01ms; animation-delay: 0ms; } }
+@media (prefers-reduced-motion: reduce) { .praise-seal, .praise-star { animation-duration: .01ms; animation-delay: 0ms; } .praise-go svg { transition: none; } }
 `;
 
 // A gold paper seal with a star and two ribbons.
@@ -65,7 +70,7 @@ export function PraiseCard({ data, user, onClose, onMyYear }) {
             <h2 className="font-display text-xl sm:text-3xl lg:text-4xl leading-tight [text-wrap:balance] pr-7 lg:pr-0">Well done, {user.name}</h2>
             <p className="mt-1.5 text-base sm:text-lg leading-snug [text-wrap:balance]">{p.text}</p>
             <p className="mt-1.5 text-sm" style={{ color: "rgba(15,26,46,.72)" }}>{p.thanks}</p>
-            {onMyYear && <button className="btn-ghost text-sm mt-4 max-sm:!hidden" onClick={onMyYear}>See my {data.year} <ArrowRight size={14} /></button>}
+            {onMyYear && <button className="btn-primary praise-go text-sm mt-4 max-sm:!hidden" onClick={onMyYear}>See my {data.year} <ArrowRight size={14} /></button>}
           </div>
         </div>
         <dl className="flex flex-wrap gap-x-8 gap-y-4 lg:pr-10">
@@ -76,7 +81,7 @@ export function PraiseCard({ data, user, onClose, onMyYear }) {
             </div>
           ))}
         </dl>
-        {onMyYear && <button className="btn-ghost text-sm self-start sm:!hidden" onClick={onMyYear}>See my {data.year} <ArrowRight size={14} /></button>}
+        {onMyYear && <button className="btn-primary praise-go text-sm self-start sm:!hidden" onClick={onMyYear}>See my {data.year} <ArrowRight size={14} /></button>}
       </div>
       <button className="absolute top-3.5 right-3.5 sm:top-4 sm:right-4 w-8 h-8 rounded-md flex items-center justify-center opacity-70 hover:opacity-100" onClick={onClose} aria-label="Close this note"><X size={16} /></button>
     </section>
