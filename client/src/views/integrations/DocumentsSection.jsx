@@ -2,6 +2,7 @@ import { useEffect, useState } from "react";
 import { Search, ChevronDown, ChevronRight } from "lucide-react";
 import { api } from "../../api.js";
 import { DOC_STATUS, ist, say } from "./format.js";
+import { WideTable } from "../../components/WideTable.jsx";
 
 // ============================================================
 //   DOCUMENTS — everything this system sent to be signed.
@@ -47,7 +48,7 @@ export function DocumentsSection({ slug, notify }) {
         {data === null ? <div className="p-8 text-sm opacity-50 text-center">Loading…</div>
           : data.documents.length === 0 ? <div className="p-8 text-sm opacity-50 text-center">{q || status ? "No document matches that." : "Nothing has been sent yet."}</div>
           : (
-            <div className="overflow-x-auto">
+            <WideTable>
               <table className="w-full text-sm">
                 <thead>
                   <tr className="text-left text-[10px] tracking-widest uppercase opacity-50" style={{ borderBottom: "1px solid var(--c-ink-10)" }}>
@@ -95,7 +96,7 @@ export function DocumentsSection({ slug, notify }) {
                   })}
                 </tbody>
               </table>
-            </div>
+            </WideTable>
           )}
         {data && data.documents.length < data.total && (
           <div className="text-center py-3 border-t" style={{ borderColor: "var(--c-ink-08)" }}>

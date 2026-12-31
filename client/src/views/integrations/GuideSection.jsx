@@ -3,6 +3,7 @@ import { Printer } from "lucide-react";
 import { api } from "../../api.js";
 import { escapeHtml } from "../../lib/printDoc.js";
 import { ist, say } from "./format.js";
+import { WideTable } from "../../components/WideTable.jsx";
 
 // ============================================================
 //   INTEGRATION GUIDE — the hand-over document for the other system's owner.
@@ -72,7 +73,7 @@ function Block({ b }) {
     </ul>
   );
   if (b.table) return (
-    <div className="overflow-x-auto">
+    <WideTable>
       <table className="w-full text-sm">
         <thead>
           <tr className="text-left text-[10px] tracking-widest uppercase opacity-50" style={{ borderBottom: "1px solid var(--c-ink-10)" }}>
@@ -87,7 +88,7 @@ function Block({ b }) {
           ))}
         </tbody>
       </table>
-    </div>
+    </WideTable>
   );
   return null;
 }

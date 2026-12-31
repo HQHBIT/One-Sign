@@ -2,6 +2,7 @@ import { useEffect, useState } from "react";
 import { Search, Download, RefreshCw } from "lucide-react";
 import { api } from "../../api.js";
 import { OUTCOME, REASONS, istSeconds, ms, bytes, say } from "./format.js";
+import { WideTable } from "../../components/WideTable.jsx";
 
 // ============================================================
 //   ACTIVITY LOG — every call the system made, newest first.
@@ -83,7 +84,7 @@ export function ActivitySection({ slug, notify, startOutcome = "" }) {
         {data === null ? <div className="p-8 text-sm opacity-50 text-center">Loading…</div>
           : data.calls.length === 0 ? <div className="p-8 text-sm opacity-50 text-center">{q || outcome || from || to ? "No call matches that." : "No calls yet."}</div>
           : (
-            <div className="overflow-x-auto">
+            <WideTable>
               <table className="w-full text-sm">
                 <thead>
                   <tr className="text-left text-[10px] tracking-widest uppercase opacity-50" style={{ borderBottom: "1px solid var(--c-ink-10)" }}>
@@ -117,7 +118,7 @@ export function ActivitySection({ slug, notify, startOutcome = "" }) {
                   })}
                 </tbody>
               </table>
-            </div>
+            </WideTable>
           )}
         {data && data.calls.length < data.total && (
           <div className="text-center py-3 border-t" style={{ borderColor: "var(--c-ink-08)" }}>

@@ -7,6 +7,7 @@ import {
   Building2, Trash2, Plus, Send, Calendar, Save, ChevronUp, ChevronDown, Lock, Paperclip
 } from "lucide-react";
 import { STEP_COLORS, fileTooLarge, UPLOAD_LIMIT_TEXT } from "../lib/constants.js";
+import { isCoarse } from "../lib/touch.js";
 import { SIGNATURE_HEIGHTS_MM, SIGNATURE_PRESETS, DATE_HEIGHT_MM, DATE_ASPECT, DEFAULT_SIGNATURE_ASPECT, getPreset, setPreset } from "../lib/boxSize.js";
 import { BackHeader } from "../components/BackHeader.jsx";
 import { Section } from "../components/Section.jsx";
@@ -31,6 +32,9 @@ const ViewerModule = () => import("../viewer.jsx");
 const DocPreview = lazy(() => ViewerModule().then(m => ({ default: m.DocPreview })));
 const ViewerFallback = () =>
   <div className="card p-10 text-sm opacity-50 text-center">Loading viewer…</div>;
+
+// What placing a box is called on this device.
+const PRESS = isCoarse() ? "long press" : "click-drag";
 
 export function NewRequest({ user, teams, users, addRequest, notify, onDone, defaultType, presetWorkflow, defaultConfidential = false, orgId = null }) {
   const [file, setFile] = useState(null);
@@ -476,7 +480,7 @@ export function NewRequest({ user, teams, users, addRequest, notify, onDone, def
       </div>
       {selfPlacing && (
         <div className="mt-2 text-xs px-3 py-2 rounded" style={{ backgroundColor: "rgba(62,142,90,.18)", color: "var(--c-sand)" }}>
-          Now press and hold — or click-drag — on the document above to place your {selfPlacing === "date" ? `date (${todayDdMmYy})` : "signature"}. You can place as many as you like.
+          Now {isCoarse() ? "press and hold" : "click-drag"} on the document to place your {selfPlacing === "date" ? `date (${todayDdMmYy})` : "signature"}. You can place as many as you like.
           <button type="button" className="underline ml-2" onClick={() => setSelfPlacing(null)}>Cancel</button>
         </div>
       )}
@@ -505,7 +509,7 @@ export function NewRequest({ user, teams, users, addRequest, notify, onDone, def
       )}
       {signerDatePlacing && (
         <div className="w-full mt-1 text-xs px-3 py-2 rounded" style={{ backgroundColor: "rgba(199,125,46,.18)", color: "var(--c-sand)" }}>
-          Press and hold — or click-drag — on the document to drop a date box. It stays blank until they sign, then shows their signing date. Place as many as you like.
+          {isCoarse() ? "Press and hold" : "Click-drag"} on the document to drop a date box. It stays blank until they sign, then shows their signing date. Place as many as you like.
           <button type="button" className="underline ml-2" onClick={() => setSignerDatePlacing(false)}>Cancel</button>
         </div>
       )}
@@ -724,7 +728,7 @@ export function NewRequest({ user, teams, users, addRequest, notify, onDone, def
 
           {/* 3a. single mode: pick team + place marker */}
           {effectiveFile && mode ==="single" && (
-            <Section n="03" title="Mark the signature field" desc="Placing is on by default — every click-drag (or press-and-hold on a phone) adds a signature box, so the approver can sign in several places.">
+            <Section n="03" title="Mark the signature field" desc={`Every ${PRESS} on the page adds a signature box, so the approver can sign in several places.`}>
               <div className="flex flex-col xl:flex-row gap-4">
                 <div className="flex-1 min-w-0">
                   <Suspense fallback={<ViewerFallback />}>
@@ -737,11 +741,11 @@ export function NewRequest({ user, teams, users, addRequest, notify, onDone, def
                     <div className="text-[10px] tracking-widest uppercase opacity-50">Placement</div>
                     {markers.length > 0 ? (
                       <div className="text-xs font-mono opacity-60">
-                        {markers.length} signature box{markers.length > 1 ? "es" : ""} placed · click-drag adds more
+                        {markers.length} signature box{markers.length > 1 ? "es" : ""} placed · {PRESS} adds more
                         <button className="ml-3 underline" onClick={() => setMarkers([])}>Clear all</button>
                       </div>
                     ) : (
-                      <div className="text-xs opacity-60">Click-drag or press and hold on the document — each drag adds a signature box. Drag a box to move it, ✕ to remove.</div>
+                      <div className="text-xs opacity-60">{isCoarse() ? "Press and hold" : "Click-drag"} on the document to add a signature box. Drag a box to move it, ✕ to remove.</div>
                     )}
                     {signerDateBar}
                     {sizeBar}
@@ -833,13 +837,13 @@ export function NewRequest({ user, teams, users, addRequest, notify, onDone, def
                         onAddMarker={onAddMarker} onUpdateMarker={onUpdateMarker} onDeleteMarker={onDeleteMarker} rotation={docRotation} onRotate={rotate} />
                     </Suspense>
                   </div>
-                  <div className="w-full xl:w-72 shrink-0 space-y-3 xl:sticky xl:top-4 xl:self-start xl:max-h-[calc(100vh-2rem)] xl:overflow-y-auto">
+                  <div className="w-full xl:w-72 shrink-0 space-y-3 max-sm:order-first xl:sticky xl:top-4 xl:self-start xl:max-h-[calc(100vh-2rem)] xl:overflow-y-auto">
                     {placingSlot?.directIdx != null && (
                       <div className="text-xs px-3 py-2 rounded" style={{ backgroundColor: placingSlot.kind === "date" ? "rgba(199,125,46,.18)" : "rgba(184,137,74,.18)", color: "var(--c-sand)" }}>
                         {placingSlot.kind === "date"
-                          ? <span>Every click-drag drops a <b>date box</b> for {directSigners[placingSlot.directIdx]?.name}.{" "}
+                          ? <span>Every {PRESS} drops a <b>date box</b> for {directSigners[placingSlot.directIdx]?.name}.{" "}
                               <button className="underline" onClick={() => setPlacingSlot(p => ({ ...p, kind: "signature" }))}>Back to signatures</button></span>
-                          : <span>Every click-drag adds a <b>signature box</b> for {directSigners[placingSlot.directIdx]?.name} — add as many as they should sign. Tap another name to switch.</span>}
+                          : <span>Every {PRESS} adds a <b>signature box</b> for {directSigners[placingSlot.directIdx]?.name} — add as many as they should sign. Tap another name to switch.</span>}
                       </div>
                     )}
 
@@ -873,7 +877,7 @@ export function NewRequest({ user, teams, users, addRequest, notify, onDone, def
                               <div className="flex flex-wrap items-center gap-1 mt-1.5">
                                 {boxCount
                                   ? <span className="text-[10px] opacity-60 font-mono">{boxCount} sign{boxCount > 1 ? "s" : ""}{dfCount ? ` · ${dfCount} date` : ""}</span>
-                                  : <span className="text-[10px] opacity-50">click-drag the document to add signs</span>}
+                                  : <span className="text-[10px] opacity-50">{PRESS} on the document to add signs</span>}
                                 {file.ext === "pdf" && (
                                   <button className={`text-[10px] ${isPlacingDate ? "btn-gold" : "btn-ghost"} !px-1.5 !py-0.5`}
                                     title="Switch to placing date field(s) for this signer"
@@ -905,7 +909,7 @@ export function NewRequest({ user, teams, users, addRequest, notify, onDone, def
                       onAddMarker={onAddMarker} onUpdateMarker={onUpdateMarker} onDeleteMarker={onDeleteMarker} rotation={docRotation} onRotate={rotate} />
                   </Suspense>
                 </div>
-                <div className="w-full xl:w-72 shrink-0 space-y-3 xl:sticky xl:top-4 xl:self-start xl:max-h-[calc(100vh-2rem)] xl:overflow-y-auto">
+                <div className="w-full xl:w-72 shrink-0 space-y-3 max-sm:order-first xl:sticky xl:top-4 xl:self-start xl:max-h-[calc(100vh-2rem)] xl:overflow-y-auto">
                   {presetWorkflow && (
                     <div className="text-xs px-3 py-2 rounded flex items-center gap-2" style={{ backgroundColor: "rgba(45,95,47,.14)", color: "var(--c-sand)" }}>
                       <GitBranch size={12} className="shrink-0" />
@@ -915,9 +919,9 @@ export function NewRequest({ user, teams, users, addRequest, notify, onDone, def
                   {placingSlot && (
                     <div className="text-xs px-3 py-2 rounded" style={{ backgroundColor: placingSlot.kind === "date" ? "rgba(199,125,46,.18)" : "rgba(184,137,74,.18)", color: "var(--c-sand)" }}>
                       {placingSlot.kind === "date"
-                        ? <span>Every click-drag drops a <b>date box</b> — it fills with their signing date.{" "}
+                        ? <span>Every {PRESS} drops a <b>date box</b> — it fills with their signing date.{" "}
                             <button className="underline" onClick={() => setPlacingSlot(p => ({ ...p, kind: "signature" }))}>Back to signatures</button></span>
-                        : <>Every click-drag adds a <b>signature box</b> for the selected signer — add as many as they should sign.{" "}
+                        : <>Every {PRESS} adds a <b>signature box</b> for the selected signer — add as many as they should sign.{" "}
                           {lockedAspect
                             ? <span>Aspect locked to the signer's signature.</span>
                             : <span>(Aspect locks once signer uploads a signature.)</span>}</>}
@@ -997,7 +1001,7 @@ export function NewRequest({ user, teams, users, addRequest, notify, onDone, def
                                     <div className="flex flex-wrap items-center gap-1 mt-1">
                                       {boxCount
                                         ? <span className="text-[10px] opacity-60 font-mono">{boxCount} sign{boxCount > 1 ? "s" : ""}{dfCount ? ` · ${dfCount} date` : ""}</span>
-                                        : <span className="text-[10px] opacity-50">click-drag the document to add signs</span>}
+                                        : <span className="text-[10px] opacity-50">{PRESS} on the document to add signs</span>}
                                       {file.ext === "pdf" && (
                                         <button className={`text-[10px] ${isPlacingDate ? "btn-gold" : "btn-ghost"} !px-1.5 !py-0.5`}
                                           title="Switch to placing date field(s) for this signer"
@@ -1066,12 +1070,12 @@ function AddSignerControl({ team, existing, onAdd }) {
   );
   if (available.length === 0) return <div className="text-xs opacity-50 italic px-3">Everyone in this team is already added.</div>;
   return (
-    <div className="relative">
-      <button className="btn-ghost text-xs w-full justify-center" onClick={() => setPickerOpen(o => !o)}>
+    <div>
+      <button className="btn-ghost text-xs w-full justify-center" aria-expanded={pickerOpen} onClick={() => setPickerOpen(o => !o)}>
         <Plus size={11} /> Add signer{existing.length > 0 ? ` (signs ${ord(existing.length + 1)})` : ""}
       </button>
       {pickerOpen && (
-        <div className="absolute left-0 right-0 mt-1 z-10 card p-2 shadow-lg" style={{ backgroundColor: "var(--c-paper)" }}>
+        <div className="mt-1 card p-2 max-h-64 overflow-y-auto" style={{ backgroundColor: "var(--c-paper)" }}>
           {available.map(a => (
             <button key={a.id} className="w-full text-left px-3 py-2 hover:opacity-70 text-sm flex items-center justify-between gap-2 min-w-0"
               onClick={() => { onAdd(a.id); setPickerOpen(false); }}>
@@ -1351,7 +1355,7 @@ function MultiDocFlow({ docs, setDocs, typeSection, addRequest, notify, onDone, 
         {/* 03 — placement, one document at a time */}
         {routing && doc && (
           <Section n="03" title={"Place the signature boxes — " + doc.name}
-            desc={"Document " + Math.min(active + 1, docs.length) + " of " + docs.length + ". Click-drag on the document; every drag adds another box."}>
+            desc={"Document " + Math.min(active + 1, docs.length) + " of " + docs.length + (isCoarse() ? ". Press and hold on the document; every press adds another box." : ". Click-drag on the document; every drag adds another box.")}>
             {attachmentsAllowed && (
               <div className="flex items-center gap-2 mb-3 text-xs">
                 <button type="button" onClick={() => patchDoc(active, { mode: "signature", attachTo: null })}

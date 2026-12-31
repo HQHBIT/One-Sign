@@ -1,6 +1,7 @@
 import { useEffect, useState } from "react";
 import { api } from "../../api.js";
 import { ACTIONS, ist, say } from "./format.js";
+import { WideTable } from "../../components/WideTable.jsx";
 
 // ============================================================
 //   CHANGES — who did what to this connection, and when.
@@ -25,7 +26,7 @@ export function ChangesSection({ slug, notify }) {
       {data === null ? <div className="p-8 text-sm opacity-50 text-center">Loading…</div>
         : data.changes.length === 0 ? <div className="p-8 text-sm opacity-50 text-center">Nothing recorded yet.</div>
         : (
-          <div className="overflow-x-auto">
+          <WideTable>
             <table className="w-full text-sm">
               <thead>
                 <tr className="text-left text-[10px] tracking-widest uppercase opacity-50" style={{ borderBottom: "1px solid var(--c-ink-10)" }}>
@@ -47,7 +48,7 @@ export function ChangesSection({ slug, notify }) {
                 ))}
               </tbody>
             </table>
-          </div>
+          </WideTable>
         )}
       {data && data.changes.length < data.total && (
         <div className="text-center py-3 border-t" style={{ borderColor: "var(--c-ink-08)" }}>

@@ -3,6 +3,7 @@ import { Download, Hourglass, PenLine, CircleCheck, Timer, Eye, Stamp } from "lu
 import { api } from "../../api.js";
 import { fmtDuration, fmtWhen, stageColour } from "./time.js";
 import { buildFlowCsv } from "./csv.js";
+import { WideTable } from "../../components/WideTable.jsx";
 
 // Where every document sat, and for how long. Everything shown here is
 // computed by the server from the movement trail; this only draws it.
@@ -100,7 +101,7 @@ export function Dashboard({ board, notify }) {
           <span className="text-xs opacity-50 ml-auto">{rows.length} shown</span>
           <button className="btn-ghost text-xs" onClick={exportCsv} disabled={!rows.length}><Download size={12} /> Export CSV</button>
         </div>
-        <div className="overflow-x-auto">
+        <WideTable>
           <table className="w-full text-sm">
             <thead>
               <tr className="text-[10px] tracking-widest uppercase opacity-50 text-left">
@@ -181,7 +182,7 @@ export function Dashboard({ board, notify }) {
               {!rows.length && <tr><td colSpan={4} className="px-4 py-10 text-center text-sm opacity-50">Nothing to show for these filters.</td></tr>}
             </tbody>
           </table>
-        </div>
+        </WideTable>
       </div>
     </div>
   );

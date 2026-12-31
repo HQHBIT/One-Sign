@@ -33,7 +33,7 @@ export function FlowPath({ stations, pickedId, activeId, onPick, editing, onEdit
   useEffect(() => { nowRef.current?.scrollIntoView?.({ block: "nearest", inline: "center", behavior: "smooth" }); }, [nowId]);
 
   return (
-    <div className="flex items-stretch overflow-x-auto pt-1.5 pb-2 px-1" role="list" aria-label="The steps of this flow, in order">
+    <div className="sf-path flex items-stretch overflow-x-auto pt-1.5 pb-2 px-1" role="list" aria-label="The steps of this flow, in order">
       {stations.map((s, i) => {
         const Icon = s.action === "hold" ? (s.index === stations.length - 1 ? Flag : User) : ICON[s.action] || User;
         const last = i === stations.length - 1;
@@ -48,18 +48,18 @@ export function FlowPath({ stations, pickedId, activeId, onPick, editing, onEdit
               </span>
               <span className="truncate" style={s.state === "now" ? { color: "var(--c-gold-deep)", fontWeight: 600 } : { opacity: 0.6 }}>{s.tag}</span>
             </div>
-            <div className="font-display text-base leading-tight" style={{ overflowWrap: "anywhere" }}>{s.name}</div>
-            {s.who && s.who !== s.name && <div className="text-[11px] opacity-70 -mt-1 leading-tight" style={{ overflowWrap: "anywhere" }}>{s.who}</div>}
+            <div className="sf-path-name font-display text-base leading-tight" style={{ overflowWrap: "anywhere" }}>{s.name}</div>
+            {s.who && s.who !== s.name && <div className="sf-path-who text-[11px] opacity-70 -mt-1 leading-tight" style={{ overflowWrap: "anywhere" }}>{s.who}</div>}
             <span className="inline-flex items-center gap-1 self-start text-xs font-semibold px-2 py-0.5 rounded-full mt-auto" style={PILL[s.action] || PILL.hold}>
               <Icon size={12} /> {s.label}
             </span>
-            <div className="text-[11.5px] min-h-[17px] leading-tight"
+            <div className="sf-path-foot text-[11.5px] min-h-[17px] leading-tight"
               style={s.state === "now" ? { color: "var(--c-gold-deep)", fontWeight: 600 } : /Needs a signature box/.test(s.foot) ? { color: "var(--c-rust)" } : { opacity: 0.6 }}>
               {s.foot}
             </div>
           </>
         );
-        const box = "text-left rounded-xl p-3 flex flex-col gap-1.5 w-full h-full transition-all";
+        const box = "sf-path-card text-left rounded-xl p-3 flex flex-col gap-1.5 w-full h-full transition-all";
         const style = { border: "1.5px solid", ...LOOK[s.state], ...(picked ? { borderColor: "var(--c-ink)", boxShadow: "0 0 0 3px var(--c-ink-10)" } : null) };
         return (
           <div key={s.id} className="flex items-stretch" role="listitem" style={{ flex: "1 1 128px", minWidth: 128 }}>
@@ -77,7 +77,7 @@ export function FlowPath({ stations, pickedId, activeId, onPick, editing, onEdit
               )}
             </div>
             {!last && (
-              <div className="flex items-center justify-center shrink-0" style={{ width: 22, color: s.state === "done" ? "var(--c-forest)" : "var(--c-ink-18)" }} aria-hidden="true">
+              <div className="sf-path-arrow flex items-center justify-center shrink-0" style={{ width: 22, color: s.state === "done" ? "var(--c-forest)" : "var(--c-ink-18)" }} aria-hidden="true">
                 <ArrowRight size={16} />
               </div>
             )}

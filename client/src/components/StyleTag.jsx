@@ -85,6 +85,42 @@ export function StyleTag() {
           min-height: 40px;
         }
       }
+      /* The box filling while a finger holds the page (viewer.jsx). */
+      @keyframes sfHold { from { width: 0; } to { width: 100%; } }
+      .sf-hold-fill { animation: sfHold linear both; }
+
+      @media (max-width: 639px) {
+        /* iOS zooms the page, and leaves it zoomed, when a field under 16px is
+           tapped. These kinds were missed by the rule above. */
+        input:not([type]), input[type="date"], input[type="search"], input[type="number"], input[type="tel"] { font-size: 16px; }
+
+        /* WideTable.jsx: one card per row, the column's name beside its value. */
+        .sf-wide table, .sf-wide tbody { display: block; width: 100%; }
+        .sf-wide thead { display: none; }
+        .sf-wide tbody tr { display: block; padding: 12px 16px; }
+        .sf-wide tbody td { display: grid; grid-template-columns: 6.25rem minmax(0, 1fr); column-gap: 12px; align-items: baseline; padding: 3px 0;
+          max-width: none !important; overflow: visible !important; white-space: normal; text-align: left; overflow-wrap: anywhere; }
+        .sf-wide tbody td::before { content: attr(data-label); font: 400 10px/1.5 'IBM Plex Sans', sans-serif; letter-spacing: .06em; text-transform: uppercase; color: var(--c-ink); opacity: .6; }
+        .sf-wide tbody td > * { grid-column: 2; justify-self: start; max-width: 100%; }
+        .sf-wide tbody td .truncate { white-space: normal; }
+        /* An arrow column says nothing in a card. */
+        .sf-wide tbody td:first-child:has(> svg:only-child) { display: none; }
+        /* The first column names the row, so it is the card's title. */
+        .sf-wide tbody td:first-child, .sf-wide tbody td:first-child:has(> svg:only-child) + td { display: block; padding-bottom: 6px; font-size: 14px; font-weight: 500; }
+        .sf-wide tbody td:first-child::before, .sf-wide tbody td:first-child:has(> svg:only-child) + td::before, .sf-wide tbody td[colspan]::before { content: none; }
+        .sf-wide tbody td[colspan] { display: block; }
+        .sf-wide tbody td:empty { display: none; }
+
+        /* The document flow's steps run down the screen instead of off its side. */
+        .sf-path { flex-direction: column; overflow: visible; }
+        .sf-path > div { flex: none !important; flex-direction: column; width: 100%; padding-left: 0; }
+        .sf-path-card { flex-direction: row; flex-wrap: wrap; align-items: center; gap: 4px 10px; }
+        .sf-path-card > .sf-path-name { flex: 1 1 60%; }
+        .sf-path-card > .sf-path-who { flex: 0 0 100%; margin: 0 0 2px; padding-left: 40px; }
+        .sf-path-card > .sf-path-foot { min-height: 0; flex: 1 1 40%; }
+        .sf-path-arrow { width: 100% !important; height: 22px; }
+        .sf-path-arrow svg { transform: rotate(90deg); }
+      }
       .divider-rule { height: 1px; background: linear-gradient(to right, transparent, var(--c-ink-18), transparent); }
       @keyframes slideIn { from { transform: translateY(10px); opacity: 0; } to { transform: translateY(0); opacity: 1; } }
       .anim-in { animation: slideIn .3s ease; }

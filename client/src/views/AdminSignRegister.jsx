@@ -3,6 +3,7 @@ import { Search, Fingerprint } from "lucide-react";
 import { api } from "../api.js";
 import { BackHeader } from "../components/BackHeader.jsx";
 import { ModalShell } from "../components/ModalShell.jsx";
+import { WideTable } from "../components/WideTable.jsx";
 
 // ============================================================
 //   SIGNATURE REGISTER (HQHB) — every Sign Number, searchable
@@ -54,7 +55,7 @@ export function AdminSignRegister({ back, notify }) {
           ) : data.signatures.length === 0 ? (
             <div className="p-8 text-sm opacity-50 text-center">{q ? "No signature matches that." : "No signatures recorded yet."}</div>
           ) : (
-            <div className="overflow-x-auto">
+            <WideTable>
               <table className="w-full text-sm">
                 <thead>
                   <tr className="text-left text-[10px] tracking-widest uppercase opacity-50" style={{ borderBottom: "1px solid var(--c-ink-10)" }}>
@@ -84,7 +85,7 @@ export function AdminSignRegister({ back, notify }) {
                   ))}
                 </tbody>
               </table>
-            </div>
+            </WideTable>
           )}
           {data && data.signatures.length < data.total && (
             <div className="text-center py-3 border-t" style={{ borderColor: "var(--c-ink-08)" }}>
@@ -107,9 +108,9 @@ function SignNumberDetail({ signNo, onClose, onOpenOther }) {
   useEffect(() => { setD(null); api.adminSignNumber(signNo).then(setD).catch((e) => setErr(e.message || "Not found")); }, [signNo]);
   const s = d?.signature;
   const row = (k, v, mono) => (
-    <div className="grid grid-cols-[9rem_1fr] gap-3 py-1.5 text-sm border-b last:border-0" style={{ borderColor: "var(--c-ink-08)" }}>
+    <div className="grid grid-cols-[7rem_1fr] sm:grid-cols-[9rem_1fr] gap-3 py-1.5 text-sm border-b last:border-0" style={{ borderColor: "var(--c-ink-08)" }}>
       <div className="opacity-50">{k}</div>
-      <div className={mono ? "font-mono text-xs break-all" : ""}>{v || "—"}</div>
+      <div className={mono ? "font-mono text-xs break-all" : ""} style={{ overflowWrap: "anywhere" }}>{v || "—"}</div>
     </div>
   );
   return (
@@ -144,11 +145,11 @@ function SignNumberDetail({ signNo, onClose, onOpenOther }) {
             <div className="rounded-lg overflow-hidden" style={{ border: "1px solid var(--c-ink-10)" }}>
               {d.document.map((x) => (
                 <button key={x.signNo} onClick={() => onOpenOther(x.signNo)} disabled={x.signNo === signNo}
-                  className="w-full text-left px-3 py-2 flex items-center gap-3 text-sm border-b last:border-0 hover:bg-black/[.03]"
+                  className="w-full text-left px-3 py-2 flex max-sm:flex-wrap items-center gap-x-3 gap-y-0.5 text-sm border-b last:border-0 hover:bg-black/[.03]"
                   style={{ borderColor: "var(--c-ink-08)", backgroundColor: x.signNo === signNo ? "rgba(184,137,74,.10)" : undefined }}>
-                  <span className="font-mono text-xs w-32 shrink-0">{x.signNo}</span>
-                  <span className="flex-1 truncate">{x.signerName}{x.actedBy ? ` (by ${x.actedBy})` : ""}</span>
-                  <span className="text-xs opacity-60 shrink-0">{ist(x.signedAt)}</span>
+                  <span className="font-mono text-xs sm:w-32 shrink-0">{x.signNo}</span>
+                  <span className="flex-1 min-w-0 truncate max-sm:order-last max-sm:basis-full">{x.signerName}{x.actedBy ? ` (by ${x.actedBy})` : ""}</span>
+                  <span className="text-xs opacity-60 shrink-0 max-sm:ml-auto">{ist(x.signedAt)}</span>
                 </button>
               ))}
             </div>
