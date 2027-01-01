@@ -16,7 +16,7 @@ import { useState, useEffect, Suspense, lazy } from "react";
 import { X, Send, Upload, Paperclip, Trash2, FileText, FileSpreadsheet, Lock, Stamp } from "lucide-react";
 import { api } from "../api.js";
 import { fileTooLarge, UPLOAD_LIMIT_TEXT } from "../lib/constants.js";
-import { SIGNATURE_HEIGHTS_MM, DEFAULT_SIGNATURE_ASPECT } from "../lib/boxSize.js";
+import { signatureSpec, SIGNATURE_HEIGHTS_MM, DEFAULT_SIGNATURE_ASPECT } from "../lib/boxSize.js";
 import { nextPendingSigner } from "../lib/turn.js";
 import { useBackHandler, useEscapeKey, useScrollLock } from "../lib/useBackHandler.js";
 import { UnlockModal, ConfidentialBadge } from "../components/UnlockGate.jsx";
@@ -217,7 +217,7 @@ export function ReviseRequest({ req, users, markers = [], onClose, onDone, notif
               </div>
               <Suspense fallback={<ViewerFallback />}>
                 {newDoc.ext === "pdf"
-                  ? <DocPreview key={newDoc.base64} file={newDoc} markers={main.markers} editable boxSpec={BOX_SPEC}
+                  ? <DocPreview key={newDoc.base64} file={newDoc} markers={main.markers} editable boxSpec={signatureSpec({ heightMm: SIGNATURE_HEIGHTS_MM.standard })}
                       onPages={setNewPages} {...main.handlers} />
                   : <DocPreview key={newDoc.base64} file={newDoc} markers={[]} fill />}
               </Suspense>

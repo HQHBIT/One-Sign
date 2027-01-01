@@ -85,6 +85,12 @@ export function StyleTag() {
           min-height: 40px;
         }
       }
+      /* A "Digitally verified" button on a document (VerifiedTag.jsx); a finger
+         gets a little more than the drawn button. */
+      .sf-verify-link:hover { background: rgba(255,255,255,.18); }
+      .sf-verify-link:focus-visible { outline: 3px solid var(--c-gold); outline-offset: 2px; }
+      @media (pointer: coarse) { .sf-verify-link::after { content: ""; position: absolute; inset: -10px -4px; } }
+
       /* The box filling while a finger holds the page (viewer.jsx). */
       @keyframes sfHold { from { width: 0; } to { width: 100%; } }
       .sf-hold-fill { animation: sfHold linear both; }

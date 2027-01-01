@@ -519,20 +519,22 @@ export default function App() {
     <ConfirmContext.Provider value={confirm}>
     <div className="min-h-screen" style={{ fontFamily: "'IBM Plex Sans', system-ui, sans-serif", backgroundColor: "var(--c-cream)", color: "var(--c-ink)" }}>
       <StyleTag />
-      {!user ? (
+      {verifying ? (
+        // Checking a signature needs no account and must not wait on the
+        // organisation lookup: whoever received the document is the person
+        // most likely to be checking it, and they have neither. Somebody who IS
+        // signed in clicked the button on a document and wants the same answer,
+        // not their dashboard.
+        <VerifySignature />
+      ) : !user ? (
         // Straight to this deployment's sign-in — no organisation picker, because
         // the address already determines the organisation. Render nothing while
         // the answer is in flight, so the form does not flash the wrong door.
-        // Checking a signature needs no account and must not wait on the
-        // organisation lookup: whoever received the document is the person
-        // most likely to be checking it, and they have neither.
-        verifying
-          ? <VerifySignature />
-          : orgId === undefined
-            ? null
-            : orgId
-              ? <LoginScreen login={login} onSession={completeSession} org={orgId} />
-              : <OrgUnavailable />
+        orgId === undefined
+          ? null
+          : orgId
+            ? <LoginScreen login={login} onSession={completeSession} org={orgId} />
+            : <OrgUnavailable />
       ) : user.needsWorkEmail ? (
         <WorkEmailCapture user={user} notify={notify} onDone={setUser} />
       ) : docOnly ? (
@@ -557,7 +559,7 @@ export default function App() {
           tick={tick}
         />
       )}
-      {user && deepLinkReq && !(docOnly && !user.hasSignature) && (
+      {user && !verifying && deepLinkReq && !(docOnly && !user.hasSignature) && (
         deepLinkReq.status === "changes_requested" && deepLinkReq.requestorId === user.id
           ? <ReviseRequest req={deepLinkReq} users={users} markers={buildWorkflowMarkers(deepLinkReq, teams)}
               onClose={() => setDeepLinkReq(null)} onDone={() => refresh(user)} notify={notify} />
@@ -2765,7 +2767,7 @@ function ApproveDrawer({ req, user, users, teams, approveRequest, rejectRequest,
   // In preview mode, overlay the approver's signature image at the marked position.
   const baseMarkers = req.hasSignedFile ? [] : buildWorkflowMarkers(req, teams, { highlightUserId: user.id });
   const markers = (previewing && sigUrl)
-    ? baseMarkers.map(m => (!m.isDate && (isWorkflow ? m.highlight : true)) ? { ...m, signedDataUrl: sigUrl } : m)
+    ? baseMarkers.map(m => (!m.isDate && (isWorkflow ? m.highlight : true)) ? { ...m, signedDataUrl: sigUrl, verified: isHqhbBox() && req.fileType !== "xlsx" } : m)
     : baseMarkers;
   // HRMS documents: the boxes are already where HRMS's signature lines are, so
   // say so up front and take the signer straight to the first one.
