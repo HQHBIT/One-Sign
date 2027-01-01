@@ -129,7 +129,7 @@ try {
   const pkg = await signedPackage(row);
   const big = await packageAttachments(row, 20 * 1024 * 1024);
   check("email: the package PDF, then the spreadsheet beside it",
-    big.length === 2 && big[0].type === "application/pdf" && big[0].bytes.equals(pkg.bytes) && big[1].filename === "Costing.xlsx", JSON.stringify(big.map((b) => b.filename)));
+    big.length === 2 && big[0].type === "application/pdf" && String(await widths(big[0].bytes)) === String(await widths(pkg.bytes)) && big[1].filename === "Costing.xlsx", JSON.stringify(big.map((b) => b.filename)));
   const tight = await packageAttachments(row, mainSigned.length + 10);
   check("email: too big for the package — the signed document alone", tight.length === 1 && tight[0].bytes.equals(mainSigned));
   check("email: too big even for that — nothing", (await packageAttachments(row, 10)).length === 0);

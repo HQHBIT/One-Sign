@@ -36,11 +36,11 @@ function stopWorker(why) {
 function getWorker() {
   if (worker) return worker;
   const w = new Worker(new URL("./sealWorker.js", import.meta.url));
-  w.unref();
   w.on("message", ({ id, bytes, error }) => {
     const p = waiting.get(id);
     if (!p) return;
     waiting.delete(id);
+    if (!waiting.size) w.unref(); // idle, it must not keep the process open
     if (error) p.reject(new Error(error)); else p.resolve(Buffer.from(bytes));
   });
   w.on("error", (e) => { if (worker === w) stopWorker(e.message); });
@@ -54,7 +54,7 @@ function run(job, bytes, arg) {
     const timer = setTimeout(() => { if (waiting.has(id)) stopWorker(`protecting a PDF took too long (${job})`); }, TIMEOUT_MS);
     const done = (f) => (v) => { clearTimeout(timer); f(v); };
     waiting.set(id, { resolve: done(resolve), reject: done(reject) });
-    try { getWorker().postMessage({ id, job, bytes: new Uint8Array(bytes), arg }); }
+    try { const w = getWorker(); w.ref(); w.postMessage({ id, job, bytes: new Uint8Array(bytes), arg }); }
     catch (e) { waiting.delete(id); clearTimeout(timer); reject(e); }
   });
 }
