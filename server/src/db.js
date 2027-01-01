@@ -984,6 +984,15 @@ async function runSchema() {
   // audit page; that page is gone (owner, 2026-11-02), and the register is now
   // the only place this is kept — so it is kept here rather than lost.
   await tryExec("ALTER TABLE sign_register ADD COLUMN original_sha256 CHAR(64) DEFAULT NULL");
+  // Fingerprints of the signed files handed out (signRegister.js recordIssued).
+  await tryExec(`CREATE TABLE IF NOT EXISTS issued_files (
+    sha256     CHAR(64)     NOT NULL PRIMARY KEY,
+    request_id VARCHAR(64)  DEFAULT NULL,
+    signed_by  VARCHAR(255) DEFAULT NULL,
+    file_name  VARCHAR(255) DEFAULT NULL,
+    issued_at  BIGINT       NOT NULL,
+    INDEX idx_issued_files_request (request_id, issued_at)
+  ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci`);
   await tryExec(`CREATE TABLE IF NOT EXISTS sign_counters (
     year     INT NOT NULL PRIMARY KEY,
     last_seq INT NOT NULL

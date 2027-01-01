@@ -21,6 +21,7 @@
 import crypto from "node:crypto";
 import { query, queryOne, execute } from "./db.js";
 import { deploymentOrg } from "./org.js";
+import { serverSecret } from "./secrets.js";
 
 export const signNumbersOn = () => deploymentOrg() === "hqhb";
 export const formatSignNo = (year, seq) => `SF-${year}-${String(seq).padStart(6, "0")}`;
@@ -35,20 +36,7 @@ export const sha256 = (bytes) => crypto.createHash("sha256").update(bytes).diges
 // It does not — and cannot — stop anyone copying the ink. What it does is make
 // a copied tag checkable: verifying it names the document it really belongs
 // to, and that is not the one in the forger's hand.
-let secretCache = null;
-export async function verifySecret() {
-  if (secretCache) return secretCache;
-  const row = await queryOne("SELECT value FROM app_secrets WHERE name = ?", ["sign_verify"]);
-  if (row?.value) { secretCache = row.value; return secretCache; }
-  const made = crypto.randomBytes(32).toString("hex");
-  // INSERT IGNORE, not INSERT: two workers booting together must not each
-  // mint a secret and have the loser stamp codes nobody can verify.
-  await execute("INSERT IGNORE INTO app_secrets (name, value, created_at) VALUES (?, ?, ?)",
-    ["sign_verify", made, Date.now()]);
-  const settled = await queryOne("SELECT value FROM app_secrets WHERE name = ?", ["sign_verify"]);
-  secretCache = settled?.value || made;
-  return secretCache;
-}
+export const verifySecret = () => serverSecret("sign_verify");
 
 export async function checkCodeFor(signNo) {
   const key = await verifySecret();
@@ -161,6 +149,16 @@ export async function signNumbersFor(requestId) {
 export async function recordDocHash(requestId, bytes) {
   if (!signNumbersOn()) return;
   await execute("UPDATE sign_register SET doc_sha256 = ? WHERE request_id = ? AND doc_sha256 IS NULL", [sha256(bytes), requestId]).catch(() => {});
+}
+
+// Every signed file handed out, by fingerprint: the signed copy itself, and the
+// one made when supporting documents are joined to it. This is what lets the
+// check page say whether the file in somebody's hand is exactly one of ours.
+export async function recordIssued(bytes, { requestId = null, signedBy = null, fileName = null } = {}) {
+  if (!signNumbersOn()) return;
+  await execute("INSERT IGNORE INTO issued_files (sha256, request_id, signed_by, file_name, issued_at) VALUES (?, ?, ?, ?, ?)",
+    [sha256(bytes), requestId, signedBy, fileName ? String(fileName).slice(0, 255) : null, Date.now()])
+    .catch((e) => console.error("[issued-files]", e.message));
 }
 
 // The fingerprint of the document as it arrived, before anybody signed it.

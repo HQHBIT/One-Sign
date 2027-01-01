@@ -6,6 +6,7 @@ import fs from "fs";
 import { fileURLToPath } from "url";
 import { initDb } from "./db.js";
 import { backfillRegister } from "./signRegister.js";
+import { checkSealing, sealHealth } from "./sealPdf.js";
 import { startScheduler } from "./scheduler.js";
 import { startRetention } from "./retention.js";
 import { startDiskCachePruning } from "./diskCache.js";
@@ -73,6 +74,8 @@ async function main() {
   // BEFORE the server takes a new one — so the register runs in signing order.
   // Never fatal: a failure here must not keep the site down.
   await backfillRegister().catch((e) => console.error("[sign-register] backfill failed:", e.message));
+  // Not waited for: signing works without it, and /api/health says how it went.
+  checkSealing();
   // Connected systems (Admin → Integrations, HQHB): bring an HRMS connection
   // still held in the server settings into its row, then load the rows into
   // memory and keep them fresh. Never fatal — a failure leaves the connection
@@ -114,7 +117,7 @@ async function main() {
   app.use(express.json({ limit: "5mb" }));
   app.use(express.urlencoded({ extended: true, limit: "5mb" }));
 
-  app.get("/api/health", (req, res) => res.json({ ok: true, time: Date.now() }));
+  app.get("/api/health", (req, res) => res.json({ ok: true, time: Date.now(), pdfSeal: sealHealth() }));
 
   // Public on purpose: whoever receives a signed document can check its tag
   // without an account. Rate-limited inside.

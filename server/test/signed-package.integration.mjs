@@ -20,6 +20,7 @@ import path from "node:path";
 import { fileURLToPath } from "node:url";
 import jwt from "jsonwebtoken";
 import { PDFDocument } from "pdf-lib";
+import { openSigned } from "./support/open-signed.mjs";
 
 const SERVER_DIR = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
 const { query, execute, getPool, initDb } = await import("../src/db.js");
@@ -39,7 +40,7 @@ async function pdf(width, pages) {
   for (let i = 0; i < pages; i++) d.addPage([width, 700]);
   return Buffer.from(await d.save());
 }
-const widths = async (bytes) => (await PDFDocument.load(bytes)).getPages().map((p) => Math.round(p.getWidth()));
+const widths = async (bytes) => (await openSigned(bytes)).getPages().map((p) => Math.round(p.getWidth()));
 
 const REQ = `u_sp_req_${T}`, APP = `u_sp_app_${T}`, OTHER = `u_sp_oth_${T}`;
 const R_FULL = `req_spf_${T}`, R_BARE = `req_spb_${T}`, R_XLSX = `req_spx_${T}`, R_CONF = `req_spc_${T}`;

@@ -12,6 +12,7 @@ import { fileURLToPath } from "node:url";
 import { config } from "dotenv";
 import bcrypt from "bcryptjs";
 import { PDFDocument, PDFName } from "pdf-lib";
+import { openSigned } from "./support/open-signed.mjs";
 
 const HERE = path.dirname(fileURLToPath(import.meta.url));
 const SERVER = path.join(HERE, "..");
@@ -37,29 +38,17 @@ const pdfBytes = await (async () => { const d = await PDFDocument.create(); d.ad
 const hdr = (id) => ({ Authorization: "Bearer " + signToken(id) });
 const j = async (r) => { try { return await r.json(); } catch { return {}; } };
 const created = [];
-// pdf-lib writes standard-font text as hex strings inside compressed page
-// streams — inflate every stream, then look for the text's hex.
-const zlib = await import("node:zlib");
-function pdfText(bytes) {
-  const raw = bytes.toString("latin1");
-  let out = raw;
-  const re = /stream\r?\n/g;
-  let m;
-  while ((m = re.exec(raw))) {
-    const start = m.index + m[0].length;
-    const end = raw.indexOf("endstream", start);
-    if (end < 0) break;
-    try { out += zlib.inflateSync(Buffer.from(raw.slice(start, end), "latin1")).toString("latin1"); } catch { /* not flate */ }
-    re.lastIndex = end + "endstream".length;
-  }
-  return out.toUpperCase();
-}
+let firstCopy = null;
 // Where the buttons on page 1 lead.
 async function linksOf(bytes) {
-  const a = (await PDFDocument.load(bytes)).getPage(0).node.Annots();
+  const a = (await openSigned(bytes)).getPage(0).node.Annots();
   return a ? a.asArray().map((_, i) => a.lookup(i).lookup(PDFName.of("A")).lookup(PDFName.of("URI")).decodeText()) : [];
 }
-const hasText = (bytes, text) => pdfText(bytes).includes(Buffer.from(text, "latin1").toString("hex").toUpperCase());
+// The signed page is one picture (src/sealPdf.js), so a number is read off the
+// button's link, not out of the page's text. test/sealPdf and verifiedTag cover
+// how it looks.
+const hasNo = async (bytes, no) => (await linksOf(bytes)).some((u) => u.includes(no));
+const checkFile = async (bytes) => j(await fetch(`${BASE}/api/verify/file/${sha256(bytes)}`));
 
 async function createDirect(name, signers) {
   const fd = new FormData();
@@ -112,13 +101,17 @@ try {
     `the signature gets a Sign Number in the register (${noA})`);
   ck(reg[0]?.user_agent === "sign-numbers-test" && !!reg[0]?.ip && reg[0]?.source === "live", "…with the browser, the address and 'recorded live'");
   let bytes = await signedBytes(id);
-  ck(hasText(bytes, noA + "-" + reg[0].check_code), "the number is printed on the signed PDF, with its check code");
-  ck(hasText(bytes, "Digitally verified"), "…inside a Digitally verified button");
+  ck(await hasNo(bytes, noA + "-" + reg[0].check_code), "the button on the signed PDF carries the number, with its check code");
+  ck(!/\/Subtype \/Image[\s\S]*\/Subtype \/Image/.test(bytes.toString("latin1")) && bytes.includes("/Encrypt"), "…and the file is merged into one picture and locked");
+  firstCopy = bytes;
+  const good = await checkFile(bytes), edited = Buffer.from(bytes); edited[edited.length >> 1] ^= 1;
+  ck(good.genuine === true && good.signatures.length === 1 && good.signatures[0].signNo === noA && good.signedSince === 0, "the file check says it is exactly ours, and who signed it");
+  ck((await checkFile(edited)).genuine === false, "…and that a copy with one character changed is not");
   let links = await linksOf(bytes);
   ck(links.length === 1 && links[0] === `https://signflow.umooriqtesadiyah.org/verify/${noA}-${reg[0].check_code}`, `…which opens this site's check page (${links})`);
   const chk = await j(await fetch(`${BASE}/api/verify/${links[0].split("/").pop()}`));
   ck(chk.valid && chk.assurance === "number-and-code" && chk.signedBy === "SN First Executive" && chk.document === "Board resolution.pdf", "…and that page answers with the signer and the document, signed out");
-  ck((await PDFDocument.load(bytes)).getPageCount() === 1, "the signed file is still the one page that went in");
+  ck((await openSigned(bytes)).getPageCount() === 1, "the signed file is still the one page that went in");
 
   r = await approve(B, id);
   ck(r.status === 200 && (await j(r)).request?.status === "approved", `the second executive signs; it is approved (${r.status})`);
@@ -127,14 +120,15 @@ try {
   ck(reg.length === 2 && reg[0].sign_no === noA && noB && noB !== noA && reg[1].seq > reg[0].seq,
     `the second signature gets the next number, and the first keeps its own (${noA}, ${noB})`);
   bytes = await signedBytes(id);
-  ck(hasText(bytes, noA) && hasText(bytes, noB), "both numbers are on the final PDF — the rebuild reprinted the first");
+  const older = await checkFile(firstCopy), final = await checkFile(bytes);
+  ck(older.genuine && older.signatures.length === 1 && older.signedSince === 1 && final.signatures.length === 2 && final.signedSince === 0, "an earlier copy is genuine, and says somebody has signed since");
+  ck(await hasNo(bytes, noA) && await hasNo(bytes, noB), "both numbers are on the final PDF — the rebuild reprinted the first");
   links = await linksOf(bytes);
   ck(links.length === 2 && links[0].includes(noA) && links[1].includes(noB), "each signature has its own button, the first still opening its own number");
   // Nothing is appended, ever (owner, 2026-11-02). A fully signed document is
   // the document that was sent, with the signatures and their tags on it; the
   // trace that used to be printed on an added page lives in the register.
-  ck((await PDFDocument.load(bytes)).getPageCount() === 1, "a fully signed document gains NO extra page");
-  ck(!hasText(bytes, "Signature Audit Report"), "…and carries no audit report");
+  ck((await openSigned(bytes)).getPageCount() === 1, "a fully signed document gains NO extra page");
   ck(reg[1].doc_sha256 === sha256(bytes), "the register holds the fingerprint of the final signed file");
 
   // ---- a single signer: numbered, and complete at once ----
@@ -142,7 +136,7 @@ try {
   await approve(A, single);
   const sreg = await register(single);
   const sbytes = await signedBytes(single);
-  ck(sreg.length === 1 && hasText(sbytes, sreg[0].sign_no) && (await PDFDocument.load(sbytes)).getPageCount() === 1,
+  ck(sreg.length === 1 && await hasNo(sbytes, sreg[0].sign_no) && (await openSigned(sbytes)).getPageCount() === 1,
     "a one-signature document is numbered and stays the length it was");
 
   // ---- the admin register ----

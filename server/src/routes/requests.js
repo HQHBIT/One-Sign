@@ -8,7 +8,8 @@ import { authRequired, requireRole, isSigner, SIGNER_ROLES, signActionToken } fr
 import { sendEmail } from "../email.js";
 import { notifyUser } from "../notify.js";
 import { notifyRouteOfCompletion } from "../workflowComplete.js";
-import { assignSignNo, releaseSignNo, signNumbersFor, recordDocHash, signNumbersOn, recordOriginalHash, verifyUrlBase } from "../signRegister.js";
+import { assignSignNo, releaseSignNo, signNumbersFor, recordDocHash, recordIssued, signNumbersOn, recordOriginalHash, verifyUrlBase } from "../signRegister.js";
+import { sealSignedPdf } from "../sealPdf.js";
 import { stampPdfMultiBytes, bakeOrientation, bakeUniformRotation, applySelfMarks } from "../pdf.js";
 import { signXlsxBuffer } from "../xlsx-sign.js";
 import {
@@ -236,7 +237,12 @@ export async function requireUnlocked(req, row) {
   return live ? null : { error: "This document is locked", needsUnlock: true };
 }
 
+// The 0-based pages a set of stamps lands on.
+const stampedPages = (stamps) => stamps.map(s => Math.max(0, (s.page || 1) - 1));
+
 // Stamp a document and store the signed copy, returning its stored filename.
+// A signed PDF is stored merged and locked (sealPdf.js), so every way of taking
+// it out of SignFlow hands over the protected file without having to remember.
 // Confidential documents stay in memory end to end — decrypt, stamp, re-encrypt
 // — so a readable copy never exists on disk. Every signing path goes through
 // here, so none of them can forget.
@@ -251,7 +257,7 @@ async function stampAndStore({ row, stamps }) {
   const verifyUrl = base ? (no) => base + encodeURIComponent(no) : null;
   await recordOriginalHash(row.id, srcBytes);
   const outBytes = isPdf
-    ? Buffer.from(await stampPdfMultiBytes({ srcBytes, stamps, verifyUrl }))
+    ? await sealSignedPdf(await stampPdfMultiBytes({ srcBytes, stamps, verifyUrl }), stampedPages(stamps))
     // Excel embeds signature images only — date fields are PDF-only.
     : await signXlsxBuffer({ buffer: srcBytes, stamps: stamps.filter(s => s.type !== "date" && s.signaturePath) });
   const outName = storedNameFor(`${row.id}.signed.${isPdf ? "pdf" : "xlsx"}`, row.confidential);
@@ -261,6 +267,7 @@ async function stampAndStore({ row, stamps }) {
   const stored = await writeStored("signed", outName, sealIfConfidential(outBytes, row.confidential),
     { contentType: isPdf ? "application/pdf" : "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet" });
   await recordDocHash(row.id, outBytes);
+  await recordIssued(outBytes, { requestId: row.id });
   return stored;
 }
 
@@ -279,11 +286,12 @@ async function stampSignedAttachments({ row, user, sig, signedAt }) {
     try { boxes = JSON.parse(att.boxes_json || "[]"); } catch { boxes = []; }
     if (!Array.isArray(boxes) || !boxes.length || att.file_type !== "pdf") continue;
     const srcBytes = await readStored("documents", att.file_path);
-    const out = Buffer.from(await stampPdfMultiBytes({
+    const conf = Number(att.confidential) ? 1 : 0;
+    const out = await sealSignedPdf(await stampPdfMultiBytes({
       srcBytes,
       stamps: boxes.map(b => ({ ...sig, page: b.page || 1, x: Number(b.x), y: Number(b.y), w: Number(b.w), h: Number(b.h), signerName: user.name, signedAt })),
-    }));
-    const conf = Number(att.confidential) ? 1 : 0;
+    }), stampedPages(boxes));
+    if (!conf) await recordIssued(out, { requestId: row.id });
     const stored = await writeStored("signed", storedNameFor(`${att.id}.signed.pdf`, conf),
       sealIfConfidential(out, conf), { contentType: "application/pdf" });
     await execute(
@@ -378,8 +386,9 @@ router.post("/self-sign", authRequired, upload.single("file"), async (req, res, 
         ? { type: "date", text: dateText, page: m.page || 1, x: m.x, y: m.y, w: m.w, h: m.h }
         : { type: "signature", ...sig, page: m.page || 1, x: m.x, y: m.y, w: m.w, h: m.h });
       signed = isPdf
-        ? Buffer.from(await applySelfMarks(file.buffer, stamps))
+        ? await sealSignedPdf(await applySelfMarks(file.buffer, stamps), stampedPages(stamps))
         : await signXlsxBuffer({ buffer: file.buffer, stamps: stamps.filter(s => s.type === "signature") });
+      if (hasSig) await recordIssued(signed, { signedBy: req.userRow.name, fileName: file.originalname });
     }
     catch (e) { console.error("[self-sign] apply failed", e); return res.status(500).json({ error: "Could not apply your signature to the document" }); }
 
@@ -467,7 +476,7 @@ router.post("/", authRequired, requireRole("requestor", "executive_assistant", .
             ? { type: "date", text: dateText, page: m.page || 1, x: m.x, y: m.y, w: m.w, h: m.h }
             : { type: "signature", ...sig, page: m.page || 1, x: m.x, y: m.y, w: m.w, h: m.h });
           file.buffer = fileType === "pdf"
-            ? Buffer.from(await applySelfMarks(file.buffer, stamps))
+            ? await sealSignedPdf(await applySelfMarks(file.buffer, stamps), stampedPages(stamps))
             : await signXlsxBuffer({ buffer: file.buffer, stamps: stamps.filter(s => s.type === "signature") });
         }
         catch (e) { console.error("[self-sign] apply failed", e); return res.status(500).json({ error: "Could not apply your signature/date to the document" }); }
