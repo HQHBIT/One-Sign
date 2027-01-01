@@ -81,6 +81,7 @@ import { HrmsSigningBanner } from "./components/HrmsSigningBanner.jsx";
 // A file dropped outside an upload area must not replace the app with the PDF.
 guardWindowFileDrops();
 import { OnboardUserWizard } from "./forms/OnboardUserWizard.jsx";
+import { WideTable } from "./components/WideTable.jsx";
 
 // Lazy-loaded viewer module — pulls in pdfjs-dist (~600 kB) + xlsx (~250 kB)
 // only when a document is actually previewed. Keeps the login + dashboard
@@ -3243,7 +3244,7 @@ function AdminDuplicates({ back, notify }) {
               <div className="text-xs opacity-70 mb-3">
                 <b>{oaWithDocs.length}</b> of these own or have signed documents (handle with care); the other <b>{oa.length - oaWithDocs.length}</b> have none and are safe to link or merge freely.
               </div>
-              <div className="overflow-x-auto">
+              <WideTable>
                 <table className="w-full text-xs" style={{ borderCollapse: "collapse" }}>
                   <thead>
                     <tr className="text-left opacity-50 uppercase tracking-wider text-[10px]">
@@ -3263,7 +3264,7 @@ function AdminDuplicates({ back, notify }) {
                     ))}
                   </tbody>
                 </table>
-              </div>
+              </WideTable>
             </>
           )}
       </div>
@@ -3661,7 +3662,7 @@ function OnboardTeam({ teams, users, saveTeams, saveUsers, refresh, notify, back
           ) : (
             <div>
               <label className="text-xs tracking-wider uppercase opacity-70 block mb-2">New team name</label>
-              <input className="w-full" placeholder="e.g. Finance Team"
+              <input type="text" className="w-full" placeholder="e.g. Finance Team"
                 value={newTeamName} onChange={e => setNewTeamName(e.target.value)} autoFocus />
             </div>
           )}
@@ -3703,7 +3704,7 @@ function OnboardTeam({ teams, users, saveTeams, saveUsers, refresh, notify, back
 
           {rows.length > 0 && (
             <div className="card overflow-hidden">
-              <div className="grid grid-cols-12 text-[10px] tracking-wider uppercase opacity-50 px-4 py-3 border-b" style={{ borderColor: "var(--c-ink-08)" }}>
+              <div className="hidden sm:grid grid-cols-12 text-[10px] tracking-wider uppercase opacity-50 px-4 py-3 border-b" style={{ borderColor: "var(--c-ink-08)" }}>
                 <div className="col-span-4">Name</div>
                 <div className="col-span-5">Email</div>
                 <div className="col-span-2">Role</div>
@@ -3712,26 +3713,26 @@ function OnboardTeam({ teams, users, saveTeams, saveUsers, refresh, notify, back
               {rows.map((r, i) => {
                 const emailOk = r.email && /@/.test(r.email);
                 return (
-                  <div key={i} className="grid grid-cols-12 items-center px-4 py-2 border-b text-sm" style={{ borderColor: "rgba(15,26,46,.06)" }}>
-                    <div className="col-span-4">
-                      <input value={r.name} onChange={e => updateRow(i, { name: e.target.value })}
+                  <div key={i} className="grid grid-cols-12 items-center gap-y-2 px-4 py-3 sm:py-2 border-b text-sm" style={{ borderColor: "rgba(15,26,46,.06)" }}>
+                    <div className="col-span-12 sm:col-span-4">
+                      <input type="text" aria-label={`Name of person ${i + 1}`} value={r.name} onChange={e => updateRow(i, { name: e.target.value })}
                         className="w-full text-sm" placeholder="Full name" />
                     </div>
-                    <div className="col-span-5">
-                      <input value={r.email} onChange={e => updateRow(i, { email: e.target.value })}
+                    <div className="col-span-12 sm:col-span-5">
+                      <input type="email" aria-label={`Email of person ${i + 1}`} value={r.email} onChange={e => updateRow(i, { email: e.target.value })}
                         className="w-full text-sm font-mono"
                         style={!emailOk && r.email ? { borderColor: "#9B2C2C" } : {}}
                         placeholder="email@hqhb.in" />
                     </div>
-                    <div className="col-span-2">
-                      <select value={r.asApprover ? "approver" : "requestor"} className="w-full text-sm"
+                    <div className="col-span-10 sm:col-span-2">
+                      <select aria-label={`Role of person ${i + 1}`} value={r.asApprover ? "approver" : "requestor"} className="w-full text-sm"
                         onChange={e => updateRow(i, { asApprover: e.target.value === "approver", role: e.target.value })}>
                         <option value="requestor">Requestor</option>
                         <option value="approver">Approver</option>
                       </select>
                     </div>
-                    <div className="col-span-1 text-right">
-                      <button className="opacity-40 hover:opacity-100" onClick={() => removeRow(i)}><X size={13} /></button>
+                    <div className="col-span-2 sm:col-span-1 text-right">
+                      <button className="opacity-40 hover:opacity-100" title="Remove this person" aria-label={`Remove person ${i + 1}`} onClick={() => removeRow(i)}><X size={13} /></button>
                     </div>
                   </div>
                 );
@@ -3778,11 +3779,11 @@ function OnboardTeam({ teams, users, saveTeams, saveUsers, refresh, notify, back
             <div className="px-4 py-3 text-xs tracking-wider uppercase opacity-60 border-b" style={{ borderColor: "var(--c-ink-08)" }}>Members to create</div>
             {rows.map((r, i) => (
               <div key={i} className="px-4 py-2.5 border-b text-sm flex items-center gap-3" style={{ borderColor: "rgba(15,26,46,.06)" }}>
-                <div className="flex-1">
+                <div className="flex-1 min-w-0" style={{ overflowWrap: "anywhere" }}>
                   <div className="font-medium">{r.name || <span className="opacity-50">—</span>}</div>
                   <div className="text-xs opacity-60 font-mono">{r.email}</div>
                 </div>
-                <span className="pill" style={{
+                <span className="pill shrink-0" style={{
                   backgroundColor: r.asApprover ? "rgba(184,137,74,.18)" : "rgba(15,26,46,.06)",
                   color: r.asApprover ? "#8B6914" : "#0F1A2E"
                 }}>{r.asApprover ? "approver" : "requestor"}</span>
@@ -4219,35 +4220,8 @@ function AdminUsers({ users, teams, saveUsers, back, notify }) {
             <div className="flex items-start justify-between gap-2 mb-1">
               <div className="flex items-center gap-2 min-w-0 flex-1">
                 {u.hasSignature && <PenTool size={11} style={{ color: "var(--c-gold)" }} className="shrink-0" />}
-                <div className="font-medium text-sm truncate">{u.name}</div>
+                <div className="font-medium text-sm min-w-0" style={{ overflowWrap: "anywhere" }}>{u.name}</div>
                 {u.active === false && <span className="pill text-[9px] shrink-0" style={{ backgroundColor: "rgba(15,26,46,.08)" }}>merged</span>}
-              </div>
-              <div className="flex items-center gap-2 shrink-0">
-                {u.active === false ? (
-                  <button className="opacity-60 hover:opacity-100" onClick={() => reactivate(u)} title="Reactivate account"><RotateCcw size={13} /></button>
-                ) : (
-                  <>
-                    {u.role !== "admin" && (
-                      <button className="opacity-50 hover:opacity-100"
-                        onClick={() => sendInvite(u.id, u.name, u.email)}
-                        disabled={invitingId === u.id}
-                        title="Send / resend invite">
-                        {invitingId === u.id ? <span className="text-xs">…</span> : <Mail size={13} />}
-                      </button>
-                    )}
-                    <button className="opacity-50 hover:opacity-100"
-                      onClick={() => setResetTarget(u)}
-                      title="Reset password">
-                      <KeyRound size={13} />
-                    </button>
-                    <button className={u.darkModeAllowed ? "opacity-100" : "opacity-40 hover:opacity-100"}
-                      onClick={() => toggleDarkAccess(u)}
-                      title={u.darkModeAllowed ? "High-contrast display: ALLOWED — tap to revoke" : "Allow high-contrast display"}>
-                      <Moon size={13} style={u.darkModeAllowed ? { color: "var(--c-gold)" } : undefined} />
-                    </button>
-                  </>
-                )}
-                <button className="opacity-40 hover:opacity-100" onClick={() => remove(u.id, u.name)} title="Remove"><Trash2 size={13} /></button>
               </div>
             </div>
             <div className="mb-2">
@@ -4276,6 +4250,33 @@ function AdminUsers({ users, teams, saveUsers, back, notify }) {
                 </button>
               </div>
             )}
+              <div className="flex items-center justify-end gap-2 mt-1">
+                {u.active === false ? (
+                  <button className="opacity-60 hover:opacity-100" onClick={() => reactivate(u)} title="Reactivate account"><RotateCcw size={13} /></button>
+                ) : (
+                  <>
+                    {u.role !== "admin" && (
+                      <button className="opacity-50 hover:opacity-100"
+                        onClick={() => sendInvite(u.id, u.name, u.email)}
+                        disabled={invitingId === u.id}
+                        title="Send / resend invite">
+                        {invitingId === u.id ? <span className="text-xs">…</span> : <Mail size={13} />}
+                      </button>
+                    )}
+                    <button className="opacity-50 hover:opacity-100"
+                      onClick={() => setResetTarget(u)}
+                      title="Reset password">
+                      <KeyRound size={13} />
+                    </button>
+                    <button className={u.darkModeAllowed ? "opacity-100" : "opacity-40 hover:opacity-100"}
+                      onClick={() => toggleDarkAccess(u)}
+                      title={u.darkModeAllowed ? "High-contrast display: ALLOWED — tap to revoke" : "Allow high-contrast display"}>
+                      <Moon size={13} style={u.darkModeAllowed ? { color: "var(--c-gold)" } : undefined} />
+                    </button>
+                  </>
+                )}
+                <button className="opacity-40 hover:opacity-100" onClick={() => remove(u.id, u.name)} title="Remove"><Trash2 size={13} /></button>
+              </div>
           </div>
         );})}
       </div>
@@ -4378,10 +4379,10 @@ function AdminTeams({ teams, saveTeams, users, saveUsers, back, notify, onViewDo
     <div>
       <BackHeader back={back} title="Teams & authority" step={`${teams.length} teams`} />
       <div className="flex gap-3 mt-6 max-w-md">
-        <input ref={nameRef} placeholder="New team name" value={name} disabled={adding}
+        <input type="text" ref={nameRef} placeholder="New team name" value={name} disabled={adding}
           onChange={e => setName(e.target.value)}
           onKeyDown={e => { if (e.key === "Enter") add(); }}
-          className="flex-1" maxLength={191} />
+          className="flex-1 min-w-0" maxLength={191} />
         <button className="btn-primary shrink-0" onClick={add} disabled={adding}>
           <Plus size={14} /> {adding ? "Adding…" : "Add team"}
         </button>
@@ -4458,9 +4459,11 @@ function TeamCard({ team, teams, users, onRemove, onChanged, onViewDocuments, no
   const eligibleApprovers = users.filter(u =>
     u.active !== false && !(u.signingAuthorityTeams || []).includes(team.id)
   );
-  // Eligible as a department member: any active user not already in this team.
+  // Eligible as a department member: any active REQUESTOR not already in this
+  // team. The server refuses everyone else ("Only requestors have a
+  // department"), so offering them only led to an error.
   const eligibleMembers = users.filter(u =>
-    u.active !== false && u.team !== team.id
+    u.active !== false && u.role === "requestor" && u.team !== team.id
   );
 
   const grant = async (userId) => {
@@ -4505,8 +4508,8 @@ function TeamCard({ team, teams, users, onRemove, onChanged, onViewDocuments, no
   return (
     <div className="card p-5">
       {/* Header */}
-      <div className="flex justify-between items-start gap-2">
-        <div className="flex items-center gap-3 min-w-0 flex-1">
+      <div className="flex max-sm:flex-wrap justify-between items-start gap-2">
+        <div className="flex items-center gap-3 min-w-0 flex-1 max-sm:basis-full">
           <Building2 size={18} className="shrink-0" />
           {renaming ? (
             <input autoFocus value={draftName} disabled={savingName} maxLength={191}
@@ -4517,16 +4520,16 @@ function TeamCard({ team, teams, users, onRemove, onChanged, onViewDocuments, no
               aria-label="Team name" />
           ) : (
             <>
-              <div className="font-display text-lg sm:text-xl truncate">{team.name}</div>
+              <div className="font-display text-lg sm:text-xl min-w-0 sm:truncate leading-snug">{team.name}</div>
               <button onClick={startRename} className="opacity-40 hover:opacity-100 shrink-0"
                 title="Rename this team"><Pencil size={13} /></button>
             </>
           )}
         </div>
-        <div className="flex items-center gap-1 shrink-0">
+        <div className="flex items-center gap-1 shrink-0 max-sm:ml-auto">
           {onViewDocuments && (
             <button onClick={onViewDocuments} className="btn-ghost text-xs" title="View this team's documents">
-              <FileText size={12} /> <span className="hidden sm:inline">Documents</span>
+              <FileText size={12} /> Documents
             </button>
           )}
           <button onClick={onRemove} className="opacity-40 hover:opacity-100" title="Delete team"><Trash2 size={13} /></button>
@@ -4552,7 +4555,7 @@ function TeamCard({ team, teams, users, onRemove, onChanged, onViewDocuments, no
                 {a.hasSignature
                   ? <PenTool size={11} className="shrink-0" style={{ color: "var(--c-gold)" }} />
                   : <PenTool size={11} className="opacity-30 shrink-0" />}
-                <span className="flex-1 truncate min-w-0" title={a.email}>{a.name}</span>
+                <span className="flex-1 sm:truncate min-w-0" title={a.email}>{a.name}</span>
                 {a.role !== "approver" && (
                   <span className="pill text-[9px] shrink-0" title="Appointed as an approver for this team"
                     style={{ backgroundColor: "rgba(15,26,46,.06)" }}>{ROLE_LABELS[a.role] || a.role}</span>
@@ -4568,14 +4571,14 @@ function TeamCard({ team, teams, users, onRemove, onChanged, onViewDocuments, no
         )}
         {addApproverOpen && eligibleApprovers.length > 0 && (
           <div className="card p-2 mt-2" style={{ backgroundColor: "var(--c-paper)" }}>
-            <input autoFocus value={approverQuery} onChange={e => setApproverQuery(e.target.value)}
+            <input type="text" autoFocus value={approverQuery} onChange={e => setApproverQuery(e.target.value)}
               placeholder={`Search ${eligibleApprovers.length} users…`} className="w-full text-xs mb-2" />
             <div className="max-h-48 overflow-auto">
               {eligibleApprovers.filter(u => matches(u, approverQuery)).slice(0, 60).map(u => (
                 <button key={u.id} className="w-full text-left px-2.5 py-1.5 text-sm flex items-center gap-2 hover:opacity-70 min-w-0"
                   onClick={() => grant(u.id)} disabled={busy === u.id}>
                   <PenTool size={11} className={`shrink-0 ${u.hasSignature ? "" : "opacity-30"}`} style={u.hasSignature ? { color: "var(--c-gold)" } : {}} />
-                  <span className="flex-1 truncate min-w-0" title={u.email}>{u.name}</span>
+                  <span className="flex-1 sm:truncate min-w-0" title={u.email}>{u.name}</span>
                   <span className="pill text-[9px] shrink-0" style={{ backgroundColor: "rgba(15,26,46,.06)" }}>{ROLE_LABELS[u.role] || u.role}</span>
                   {!u.hasSignature && <span className="pill pill-rejected text-[10px] shrink-0">no sig</span>}
                   <span className="text-xs opacity-50 shrink-0">{busy === u.id ? "…" : "+"}</span>
@@ -4605,8 +4608,8 @@ function TeamCard({ team, teams, users, onRemove, onChanged, onViewDocuments, no
           <div className="space-y-1">
             {members.map(m => (
               <div key={m.id} className="flex items-center gap-2 px-2.5 py-1.5 rounded text-sm" style={{ backgroundColor: "rgba(15,26,46,.04)" }}>
-                <UserPlus size={11} className="opacity-50" />
-                <span className="flex-1">{m.name}</span>
+                <UserPlus size={11} className="opacity-50 shrink-0" />
+                <span className="flex-1 min-w-0" style={{ overflowWrap: "anywhere" }}>{m.name}</span>
                 <button onClick={() => removeMember(m.id, m.name)} disabled={busy === m.id}
                   className="opacity-40 hover:opacity-100 text-xs" title="Remove from department">
                   {busy === m.id ? "…" : <X size={12} />}
@@ -4617,7 +4620,7 @@ function TeamCard({ team, teams, users, onRemove, onChanged, onViewDocuments, no
         )}
         {addMemberOpen && eligibleMembers.length > 0 && (
           <div className="card p-2 mt-2" style={{ backgroundColor: "var(--c-paper)" }}>
-            <input autoFocus value={memberQuery} onChange={e => setMemberQuery(e.target.value)}
+            <input type="text" autoFocus value={memberQuery} onChange={e => setMemberQuery(e.target.value)}
               placeholder={`Search ${eligibleMembers.length} users…`} className="w-full text-xs mb-2" />
             <div className="max-h-48 overflow-auto">
               {eligibleMembers.filter(u => matches(u, memberQuery)).slice(0, 60).map(u => {
@@ -4626,14 +4629,14 @@ function TeamCard({ team, teams, users, onRemove, onChanged, onViewDocuments, no
                   <button key={u.id} className="w-full text-left px-2.5 py-1.5 text-sm flex items-center gap-2 hover:opacity-70 min-w-0"
                     onClick={() => assignMember(u.id)} disabled={busy === u.id}>
                     <UserPlus size={11} className="opacity-50 shrink-0" />
-                    <span className="flex-1 truncate min-w-0" title={u.email}>{u.name}</span>
+                    <span className="flex-1 sm:truncate min-w-0" title={u.email}>{u.name}</span>
                     {currentTeam && <span className="text-[10px] opacity-50 shrink-0 truncate max-w-[90px]">from {currentTeam.name}</span>}
                     <span className="text-xs opacity-50 shrink-0">{busy === u.id ? "…" : "+"}</span>
                   </button>
                 );
               })}
               {eligibleMembers.filter(u => matches(u, memberQuery)).length === 0 && (
-                <div className="text-xs opacity-50 italic px-2 py-2">No users match "{memberQuery}".</div>
+                <div className="text-xs opacity-50 italic px-2 py-2">No requestor matches "{memberQuery}". Only requestors belong to a department.</div>
               )}
             </div>
           </div>
@@ -4776,7 +4779,7 @@ function AdminDocuments({ requests, users, teams, user, back, defaultTeamId }) {
       <div className="card p-4 mt-6 flex flex-wrap items-center gap-3">
         <Building2 size={14} className="opacity-50" />
         <label className="text-xs tracking-wider uppercase opacity-60">Team</label>
-        <select value={teamId} onChange={e => setTeamId(e.target.value)} className="text-sm">
+        <select value={teamId} onChange={e => setTeamId(e.target.value)} className="text-sm max-sm:w-full min-w-0">
           <option value="all">All teams</option>
           {teams.map(t => <option key={t.id} value={t.id}>{t.name}</option>)}
         </select>
@@ -4976,18 +4979,18 @@ function AdminReports({ requests, users, teams, back }) {
           </div>
           {(fromDate || toDate) && <button className="btn-ghost text-xs" onClick={() => { setFromDate(""); setToDate(""); }}>Clear</button>}
           {reportType === "approver" && (
-            <div>
+            <div className="max-sm:w-full">
               <label className="block text-[10px] tracking-wider uppercase opacity-50 mb-1">Approver</label>
-              <select value={approverId} onChange={e => setApproverId(e.target.value)} className="text-sm" style={{ minWidth: 200 }}>
+              <select value={approverId} onChange={e => setApproverId(e.target.value)} className="text-sm max-sm:w-full" style={{ minWidth: 200 }}>
                 <option value="">Select approver…</option>
                 {approverOptions.map(a => <option key={a.id} value={a.id}>{a.name}</option>)}
               </select>
             </div>
           )}
           {reportType === "department" && (
-            <div>
+            <div className="max-sm:w-full">
               <label className="block text-[10px] tracking-wider uppercase opacity-50 mb-1">Department (approving team)</label>
-              <select value={deptTeamId} onChange={e => setDeptTeamId(e.target.value)} className="text-sm" style={{ minWidth: 200 }}>
+              <select value={deptTeamId} onChange={e => setDeptTeamId(e.target.value)} className="text-sm max-sm:w-full" style={{ minWidth: 200 }}>
                 <option value="">Select department…</option>
                 {teams.map(t => <option key={t.id} value={t.id}>{t.name}</option>)}
               </select>
@@ -5010,7 +5013,7 @@ function AdminReports({ requests, users, teams, back }) {
         : (
           <>
             <div className="text-sm opacity-70 mt-6 mb-2">{approverData.length} document{approverData.length === 1 ? "" : "s"} approved{approverAvg != null && <> · average <b>{fmtDur(approverAvg)}</b> to approve</>}</div>
-            <div className="card overflow-x-auto">
+            <WideTable className="card">
               <table className="w-full text-sm" style={{ borderCollapse: "collapse" }}>
                 <thead><tr>{["File", "Requestor", "Team", "Submitted", "Approved", "Time taken"].map(h => <th key={h} className={th}>{h}</th>)}</tr></thead>
                 <tbody>
@@ -5026,7 +5029,7 @@ function AdminReports({ requests, users, teams, back }) {
                   ))}
                 </tbody>
               </table>
-            </div>
+            </WideTable>
           </>
         )
       )}
@@ -5044,7 +5047,7 @@ function AdminReports({ requests, users, teams, back }) {
               <span style={{ color: "var(--c-rust)" }}> {deptSummary.rejected} rejected</span>
               {deptSummary.withdrawn > 0 && <span className="opacity-60"> · {deptSummary.withdrawn} withdrawn</span>}
             </div>
-            <div className="card overflow-x-auto">
+            <WideTable className="card">
               <table className="w-full text-sm" style={{ borderCollapse: "collapse" }}>
                 <thead><tr>{["File", "Requestor", "Type", "Status", "Submitted", "Completed"].map(h => <th key={h} className={th}>{h}</th>)}</tr></thead>
                 <tbody>
@@ -5060,7 +5063,7 @@ function AdminReports({ requests, users, teams, back }) {
                   ))}
                 </tbody>
               </table>
-            </div>
+            </WideTable>
           </>
         )
       )}
@@ -5071,7 +5074,7 @@ function AdminReports({ requests, users, teams, back }) {
         : (
           <>
             <div className="text-sm opacity-70 mt-6 mb-2">Ranked slowest → fastest by average time from request to approval.</div>
-            <div className="card overflow-x-auto">
+            <WideTable className="card">
               <table className="w-full text-sm" style={{ borderCollapse: "collapse" }}>
                 <thead><tr>{["Approver", "Approved", "Average", "Fastest", "Slowest"].map(h => <th key={h} className={th}>{h}</th>)}</tr></thead>
                 <tbody>
@@ -5090,7 +5093,7 @@ function AdminReports({ requests, users, teams, back }) {
                   ))}
                 </tbody>
               </table>
-            </div>
+            </WideTable>
           </>
         )
       )}
@@ -5101,7 +5104,7 @@ function AdminReports({ requests, users, teams, back }) {
         : (
           <>
             <div className="text-sm opacity-70 mt-6 mb-2">{requestorData.length} requestor{requestorData.length === 1 ? "" : "s"} · {requestorData.reduce((n, m) => n + m.total, 0)} request{requestorData.reduce((n, m) => n + m.total, 0) === 1 ? "" : "s"} total.</div>
-            <div className="card overflow-x-auto">
+            <WideTable className="card">
               <table className="w-full text-sm" style={{ borderCollapse: "collapse" }}>
                 <thead><tr>{["Requestor", "Department", "Total", "Approved", "Pending", "Rejected"].map(h => <th key={h} className={th}>{h}</th>)}</tr></thead>
                 <tbody>
@@ -5117,7 +5120,7 @@ function AdminReports({ requests, users, teams, back }) {
                   ))}
                 </tbody>
               </table>
-            </div>
+            </WideTable>
           </>
         )
       )}
@@ -5274,7 +5277,7 @@ function AdminIssues({ back }) {
                     {r.attachments.length} {r.attachments.length === 1 ? "attachment" : "attachments"}
                   </span>
                 )}
-                {r.reporter_email && <span className="opacity-50 font-mono">{r.reporter_email}</span>}
+                {r.reporter_email && <span className="opacity-50 font-mono break-all">{r.reporter_email}</span>}
                 {r.org_id && <span className="opacity-40">{r.org_id}</span>}
                 {Number(r.emailed) ? <span className="pill pill-approved">emailed</span> : <span className="pill pill-pending">not emailed</span>}
               </div>

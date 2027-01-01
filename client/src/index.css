@@ -14,3 +14,17 @@ button { cursor: pointer; font-family: inherit; }
    position:fixed modals still escape it. */
 html, body { overflow-x: hidden; }
 #root { overflow-x: clip; max-width: 100%; }
+
+/* ── Nothing out of reach on a phone ──────────────────────────
+   Because the page never scrolls sideways (above), anything wider than the
+   screen is not just ugly but unreachable: a team with one long name pushed its
+   own "Add" button off the right edge. A grid column grows to its longest
+   unbroken line unless its items may shrink, so they may. In the base layer, so
+   any min-w-* class still wins. */
+@layer base {
+  .grid > * { min-width: 0; }
+  @media (max-width: 639px) {
+    /* Bare icon buttons were 10–13px: a fingertip is about 40. */
+    button[class*="opacity-"]:has(> svg) { display: inline-flex; align-items: center; justify-content: center; min-width: 36px; min-height: 36px; }
+  }
+}

@@ -12,6 +12,7 @@ import * as pdfjsLib from "pdfjs-dist/build/pdf.mjs";
 import * as XLSX from "xlsx";
 
 import { boxPercentFor, boxMillimetres, snapBox } from "./lib/boxSize.js";
+import { isCoarse } from "./lib/touch.js";
 
 pdfjsLib.GlobalWorkerOptions.workerSrc = "/pdf.worker.min.js";
 
@@ -34,7 +35,8 @@ export function DocPreview({ file, marker, markers, editable = false, onAddMarke
       onAddMarker={onAddMarker} onUpdateMarker={onUpdateMarker} onDeleteMarker={onDeleteMarker}
       onPages={onPages} lockedAspect={lockedAspect} fixedBox={fixedBox} boxSpec={boxSpec} resizeToken={resizeToken} fill={fill} rotation={rotation} onRotate={onRotate} />;
   }
-  return <XlsxViewer file={file} markers={list} editable={editable} onAddMarker={onAddMarker} onPages={onPages} appliedSignature={appliedSignature} styleMap={styleMap} fill={fill} />;
+  return <XlsxViewer file={file} markers={list} editable={editable} onAddMarker={onAddMarker} onUpdateMarker={onUpdateMarker} onDeleteMarker={onDeleteMarker}
+    onPages={onPages} appliedSignature={appliedSignature} styleMap={styleMap} fill={fill} />;
 }
 
 // Convert a rectangle between viewport-space % and MediaBox-space % for an arbitrary
@@ -73,9 +75,7 @@ function PdfPagedViewer({ file, markers, editable, onAddMarker, onUpdateMarker, 
   // box (and it disarms). On touch you can also press-and-hold a page to drop
   // a box without arming; on a mouse, plain click-drag works as before.
   const [armed, setArmed] = useState(false);
-  // Detect a touch-primary device so the footer hint names the right gesture.
-  const isTouch = typeof window !== "undefined" &&
-    (("ontouchstart" in window) || (navigator.maxTouchPoints || 0) > 0);
+  const touch = isCoarse();
 
   useEffect(() => {
     let cancelled = false;
@@ -141,7 +141,8 @@ function PdfPagedViewer({ file, markers, editable, onAddMarker, onUpdateMarker, 
           )}
         </div>
       </div>
-      <div style={{ ...(fill ? {} : { maxHeight: 720, overflowY: "auto" }), backgroundColor: "var(--c-paper-2)" }}>
+      {editable && touch && <PlaceBar armed={armed} setArmed={setArmed} touch what="page" />}
+      <div style={{ ...(fill ? {} : { maxHeight: touch ? "min(720px, 66vh)" : 720, overflowY: "auto", overflowX: "hidden" }), backgroundColor: "var(--c-paper-2)" }}>
         {pages.map(p => (
           <LazyPdfPage key={p} pdf={pdf} pageNum={p}
             pageAspect={pageAspect}
@@ -160,28 +161,7 @@ function PdfPagedViewer({ file, markers, editable, onAddMarker, onUpdateMarker, 
             onDeleteMarker={onDeleteMarker} />
         ))}
       </div>
-      {editable && (
-        <div className="px-4 py-3 border-t flex items-center gap-3 flex-wrap" style={{ borderColor: "rgba(15,26,46,.08)" }}>
-          {armed ? (
-            <>
-              <span className="inline-flex items-center gap-2 text-xs font-medium" style={{ color: "#B8894A" }}>
-                <span className="inline-block w-2 h-2 rounded-full" style={{ backgroundColor: "#B8894A" }} />
-                Tap the page where the signature should go
-              </span>
-              <button type="button" className="btn-ghost text-xs" onClick={() => setArmed(false)}>Cancel</button>
-            </>
-          ) : (
-            <>
-              <button type="button" className="btn-primary text-xs" onClick={() => setArmed(true)}>+ Add signature box</button>
-              <span className="text-xs opacity-55">
-                {isTouch
-                  ? "Tap “Add signature box”, then tap the page — or just press and hold the page. Scroll freely with one finger."
-                  : "Click “Add signature box” then click the page, or click-drag on the page to size it."}
-              </span>
-            </>
-          )}
-        </div>
-      )}
+      {editable && !touch && <PlaceBar armed={armed} setArmed={setArmed} what="page" />}
     </div>
   );
 }
@@ -259,9 +239,108 @@ function LazyPdfPage({ pageAspect, onRendered, ...pageProps }) {
 }
 
 // How long a stationary touch must be held to count as a "place here" long-press.
-const LONGPRESS_MS = 420;
+const LONGPRESS_MS = 460;
+// The box starts to show under the finger after this long — late enough that a
+// scroll never flashes one.
+const HOLD_SHOW_MS = 110;
 // If the finger travels more than this (px) the gesture is a scroll, not a press.
 const MOVE_CANCEL_PX = 12;
+
+// The button that places a box, with what to do. On a phone it sits ABOVE the
+// document: under a tall page nobody found it.
+function PlaceBar({ armed, setArmed, touch = false, what }) {
+  return (
+    <div className={`px-4 py-3 flex items-center gap-x-3 gap-y-1.5 flex-wrap ${touch ? "border-b" : "border-t"}`} style={{ borderColor: "rgba(15,26,46,.08)", ...(armed ? { backgroundColor: "var(--c-gold-15)" } : null) }}>
+      {armed ? (
+        <>
+          <span className="inline-flex items-center gap-2 text-xs font-medium flex-1 min-w-0" style={{ color: touch ? "var(--c-ink)" : "#B8894A" }}>
+            <span className="inline-block w-2 h-2 rounded-full shrink-0" style={{ backgroundColor: "#B8894A" }} />
+            {touch ? `Now tap the ${what} where the signature should go` : `Tap the ${what} where the signature should go`}
+          </span>
+          <button type="button" className="btn-ghost text-xs" onClick={() => setArmed(false)}>Cancel</button>
+        </>
+      ) : (
+        <>
+          <button type="button" className={`btn-primary text-xs ${touch ? "w-full justify-center" : ""}`} onClick={() => setArmed(true)}>+ Add signature box</button>
+          <span className={`text-xs opacity-60 ${touch ? "w-full text-center" : ""}`}>
+            {touch
+              ? `or press and hold the ${what} where it should go`
+              : `Click “Add signature box” then click the ${what}, or click-drag${what === "page" ? " on the page" : ""} to size it.`}
+          </span>
+        </>
+      )}
+    </div>
+  );
+}
+
+// A finger on the page. One finger scrolls, so nothing is drawn straight away:
+// holding still places a box, and with "Add signature box" on, so does a tap.
+// `holding` is where the finger is resting, for the box that fills under it.
+function useFingerPlacing(armed, place) {
+  const ref = useRef(null);
+  const [holding, setHolding] = useState(null);
+  const cancel = () => {
+    if (ref.current) { clearTimeout(ref.current.show); clearTimeout(ref.current.done); }
+    ref.current = null;
+    setHolding(null);
+  };
+  useEffect(() => () => { if (ref.current) { clearTimeout(ref.current.show); clearTimeout(ref.current.done); } }, []);
+  const down = (e, at) => {
+    cancel();
+    ref.current = {
+      cx: e.clientX, cy: e.clientY, at,
+      show: setTimeout(() => setHolding(at), HOLD_SHOW_MS),
+      done: setTimeout(() => {
+        cancel();
+        if (navigator.vibrate) { try { navigator.vibrate(15); } catch { /* ignore */ } }
+        place(at.x, at.y, at.x, at.y);
+      }, LONGPRESS_MS),
+    };
+  };
+  const move = (e) => {
+    const p = ref.current;
+    if (p && (Math.abs(e.clientX - p.cx) > MOVE_CANCEL_PX || Math.abs(e.clientY - p.cy) > MOVE_CANCEL_PX)) cancel();
+  };
+  const up = () => {
+    const at = armed && ref.current?.at;
+    cancel();
+    if (at) place(at.x, at.y, at.x, at.y);
+  };
+  return { holding, down, move, up, cancel };
+}
+
+// A few words beside a box, kept clear of the finger and inside the page.
+function BoxNote({ r, children }) {
+  return (
+    <div style={{ position: "absolute", zIndex: 5, left: `clamp(104px, ${r.vx + r.vw / 2}%, calc(100% - 104px))`,
+      top: r.vy < 16 ? `calc(${r.vy + r.vh}% + 34px)` : `calc(${r.vy}% - 52px)`, transform: "translateX(-50%)",
+      width: "max-content", maxWidth: 208, textAlign: "center", fontSize: 12, lineHeight: 1.3, fontWeight: 500, padding: "6px 11px", borderRadius: 8,
+      backgroundColor: "#0F1A2E", color: "#F5F1E8", boxShadow: "0 4px 14px rgba(15,26,46,.3)", pointerEvents: "none" }}>{children}</div>
+  );
+}
+
+// The box filling with gold while the finger is held down.
+function HoldingBox({ r }) {
+  return (
+    <>
+      <div style={{ position: "absolute", zIndex: 4, left: `${r.vx}%`, top: `${r.vy}%`, width: `${r.vw}%`, height: `${r.vh}%`, minHeight: 16,
+        border: "2px solid #B8894A", borderRadius: 3, boxShadow: "0 0 0 5px rgba(184,137,74,.25)", backgroundColor: "rgba(255,255,255,.7)", overflow: "hidden", pointerEvents: "none" }}>
+        <div className="sf-hold-fill" style={{ height: "100%", backgroundColor: "rgba(184,137,74,.55)", animationDuration: `${LONGPRESS_MS - HOLD_SHOW_MS}ms` }} />
+      </div>
+      <BoxNote r={r}>Keep holding…</BoxNote>
+    </>
+  );
+}
+
+// Said for a moment after a finger places a box, when the finger still covers it.
+function usePlacedNote() {
+  const [placed, setPlaced] = useState(null);
+  useEffect(() => { if (!placed) return; const t = setTimeout(() => setPlaced(null), 2600); return () => clearTimeout(t); }, [placed]);
+  return [placed && <BoxNote r={placed}>Box placed. Drag to move it, ✕ to remove it.</BoxNote>, setPlaced];
+}
+
+// Holding a page must not start the phone's own text selection or menu.
+const NO_CALLOUT = { userSelect: "none", WebkitUserSelect: "none", WebkitTouchCallout: "none" };
 
 function PdfPage({ pdf, pageNum, markers, editable, onAddMarker, onUpdateMarker, onDeleteMarker, rotation = 0, lockedAspect = null, fixedBox = null, boxSpec = null, resizeToken = 0, onRendered, armed = false, onPlaced }) {
   const canvasRef = useRef(null);
@@ -275,8 +354,7 @@ function PdfPage({ pdf, pageNum, markers, editable, onAddMarker, onUpdateMarker,
   // file sees it upright, and markers (stored in the un-rotated frame) still align.
   const [nativeRot, setNativeRot] = useState(0);
   const effRot = (((nativeRot + rotation) % 360) + 360) % 360;
-  // Pending long-press: { timer, cx, cy } while a stationary touch is held.
-  const longPressRef = useRef(null);
+  const [placedNote, setPlacedNote] = usePlacedNote();
 
   // The drop size, in page percentages, derived from a millimetre height and the
   // signer's own signature shape. Falls back to the caller's fixed %-box while
@@ -395,7 +473,7 @@ function PdfPage({ pdf, pageNum, markers, editable, onAddMarker, onUpdateMarker,
   // uniform, industry-style fields; the handles still allow manual resizing.
   // Without it: a negligible drag drops a compact default, a real drag uses the
   // dragged rectangle. Shared by mouse-drag, armed tap, and touch long-press.
-  const commitBox = (sx, sy, cx, cy) => {
+  const placedRect = (sx, sy, cx, cy) => {
     const dragW = Math.abs(cx - sx);
     const dragH = Math.abs(cy - sy);
     let vx, vy, vw, vh;
@@ -420,55 +498,37 @@ function PdfPage({ pdf, pageNum, markers, editable, onAddMarker, onUpdateMarker,
     if (vy + vh > 100) vy = Math.max(0, 100 - vh);
     // Snap to the signer's signature aspect when one is known
     const locked = lockRect(vx, vy, vw, vh);
-    if (locked) { vx = locked.vx; vy = locked.vy; vw = locked.vw; vh = locked.vh; }
+    return locked || { vx, vy, vw, vh };
+  };
+  const commitBox = (sx, sy, cx, cy) => {
+    const r = placedRect(sx, sy, cx, cy);
     // Convert viewport-space coords to MediaBox-space for storage and stamping.
-    const m = viewportToMediabox(effRot, vx, vy, vw, vh);
+    const m = viewportToMediabox(effRot, r.vx, r.vy, r.vw, r.vh);
     onAddMarker(m.x, m.y, m.w, m.h);
+    if (isCoarse()) setPlacedNote(r);
     onPlaced?.();
   };
-
-  const clearLongPress = () => {
-    if (longPressRef.current?.timer) clearTimeout(longPressRef.current.timer);
-    longPressRef.current = null;
-  };
+  const finger = useFingerPlacing(armed, commitBox);
 
   const onDown = (e) => {
     if (!editable || !onAddMarker) return;
     const { x, y } = xy(e);
-    // Mouse / stylus, or an explicitly armed touch → start drawing immediately.
-    if (e.pointerType !== "touch" || armed) {
-      setDrawing({ sx: x, sy: y, x, y });
-      return;
-    }
-    // Bare touch: don't draw yet. A one-finger drag scrolls the page (touch-action
-    // allows it). Only a stationary press-and-hold drops a box, so accidental taps
-    // and scroll gestures never create markers.
-    clearLongPress();
-    const timer = setTimeout(() => {
-      longPressRef.current = null;
-      if (navigator.vibrate) { try { navigator.vibrate(15); } catch { /* ignore */ } }
-      commitBox(x, y, x, y);
-    }, LONGPRESS_MS);
-    longPressRef.current = { timer, cx: e.clientX, cy: e.clientY };
+    if (e.pointerType === "touch") { finger.down(e, { x, y }); return; }
+    setDrawing({ sx: x, sy: y, x, y });
   };
   const onMove = (e) => {
-    // A moving finger means the user is scrolling — abort the pending long-press.
-    if (longPressRef.current) {
-      const dx = Math.abs(e.clientX - longPressRef.current.cx);
-      const dy = Math.abs(e.clientY - longPressRef.current.cy);
-      if (dx > MOVE_CANCEL_PX || dy > MOVE_CANCEL_PX) clearLongPress();
-    }
+    finger.move(e);
     if (!drawing) return;
     const { x, y } = xy(e);
     setDrawing({ ...drawing, x, y });
   };
   const onUp = () => {
-    clearLongPress();
+    finger.up();
     if (!drawing) return;
     commitBox(drawing.sx, drawing.sy, drawing.x, drawing.y);
     setDrawing(null);
   };
-  const onCancel = () => { clearLongPress(); setDrawing(null); };
+  const onCancel = () => { finger.cancel(); setDrawing(null); };
 
   // Live drag preview — with fixedBox the ghost is the standard-sized box
   // following the cursor; otherwise the dragged rectangle (aspect-locked if set).
@@ -489,7 +549,8 @@ function PdfPage({ pdf, pageNum, markers, editable, onAddMarker, onUpdateMarker,
 
   return (
     <div ref={wrapRef} data-page-num={pageNum} style={{ display: "flex", flexDirection: "column", alignItems: "center", padding: 12 }}>
-      <div data-marker-parent style={{ position: "relative", boxShadow: "0 2px 12px rgba(0,0,0,.12)", touchAction: editable ? (armed ? "none" : "manipulation") : undefined }}
+      <div data-marker-parent style={{ position: "relative", boxShadow: "0 2px 12px rgba(0,0,0,.12)", ...(editable ? { touchAction: "manipulation", ...NO_CALLOUT } : null) }}
+           onContextMenu={editable && isCoarse() ? (e) => e.preventDefault() : undefined}
            onPointerDown={onDown} onPointerMove={onMove} onPointerUp={onUp} onPointerLeave={onCancel} onPointerCancel={onCancel}>
         <canvas ref={canvasRef} style={{ display: "block", cursor: editable ? "crosshair" : "default" }} />
         {markers.map((m, i) => {
@@ -522,6 +583,8 @@ function PdfPage({ pdf, pageNum, markers, editable, onAddMarker, onUpdateMarker,
             border: "2px dashed #B8894A", backgroundColor: "rgba(184,137,74,.18)", pointerEvents: "none"
           }} />
         )}
+        {finger.holding && <HoldingBox r={placedRect(finger.holding.x, finger.holding.y, finger.holding.x, finger.holding.y)} />}
+        {placedNote}
       </div>
       <div className="text-[10px] tracking-widest uppercase opacity-40 mt-2">Page {pageNum}</div>
     </div>
@@ -529,6 +592,7 @@ function PdfPage({ pdf, pageNum, markers, editable, onAddMarker, onUpdateMarker,
 }
 
 function MarkerOverlay({ m, editable, onUpdate, onDelete, aspect = null, pagePt = null, canvasPx = null }) {
+  const touch = isCoarse();
   const color = m.color || "#B8894A";
   const isSigned = !!m.signedDataUrl;
   const highlight = m.highlight;
@@ -537,6 +601,10 @@ function MarkerOverlay({ m, editable, onUpdate, onDelete, aspect = null, pagePt 
   // would clutter a page with a dozen of them.
   const [sizing, setSizing] = useState(false);
   const lastRef = useRef(null);
+  // A box dropped by a held finger can put its cancel mark right under that
+  // finger; letting go is then a click on it. Only a press that BEGAN on the
+  // mark (or the keyboard) removes the box.
+  const pressedMark = useRef(false);
   const mm = boxMillimetres({ box: { w: m.w, h: m.h }, pagePt });
 
   // ---- drag handlers (move + resize) ----
@@ -608,27 +676,26 @@ function MarkerOverlay({ m, editable, onUpdate, onDelete, aspect = null, pagePt 
     window.addEventListener("pointercancel", up);
   }
 
-  // 14px with a 20px hit area. The old 10px squares were a hard target with a
-  // mouse and close to unusable with a fingertip, which is its own reason people
-  // struggled to resize these.
-  const handleStyle = (corner) => ({
-    position: "absolute",
-    width: 14, height: 14,
-    boxSizing: "content-box",
-    padding: 3,                       // grows the hit area without growing the dot
-    backgroundColor: color,
-    backgroundClip: "content-box",
-    border: "2px solid #FAF7F0",
-    borderRadius: 3,
-    cursor: corner === "nw" ? "nwse-resize" : corner === "ne" ? "nesw-resize"
-          : corner === "sw" ? "nesw-resize" : "nwse-resize",
-    ...(corner === "nw" ? { left: -11, top: -11 } : {}),
-    ...(corner === "ne" ? { right: -11, top: -11 } : {}),
-    ...(corner === "sw" ? { left: -11, bottom: -11 } : {}),
-    ...(corner === "se" ? { right: -11, bottom: -11 } : {}),
-    pointerEvents: "auto",
-    touchAction: "none"
-  });
+  // Corner grips. The dot is small so it never hides the box or its label; the
+  // area that answers is larger. A finger gets ONE, at the bottom left: on a
+  // phone the whole box is about 25px tall, four grips covered it, and the
+  // bottom right would sit against the cancel mark.
+  const grip = (corner) => {
+    const hit = touch ? 34 : 20, dot = touch ? 14 : 10, off = -(hit / 2) - 1;
+    return (
+      <div key={corner} onPointerDown={(e) => startDrag(e, corner)} title="Drag to resize"
+        style={{ position: "absolute", width: hit, height: hit, [corner[0] === "n" ? "top" : "bottom"]: off, [corner[1] === "w" ? "left" : "right"]: off,
+          display: "flex", alignItems: "center", justifyContent: "center", zIndex: 2, touchAction: "none",
+          cursor: corner === "nw" || corner === "se" ? "nwse-resize" : "nesw-resize" }}>
+        <span style={{ width: dot, height: dot, borderRadius: touch ? dot : 3, backgroundColor: color, border: "2px solid #FAF7F0", boxShadow: "0 1px 3px rgba(15,26,46,.35)" }} />
+      </div>
+    );
+  };
+  const grips = touch ? ["sw"] : onDelete ? ["nw", "sw", "se"] : ["nw", "ne", "sw", "se"];
+  // The cancel mark sits on the top-right corner, outside the box. By the edge
+  // of the page it moves in, so the page never cuts it.
+  const markHit = touch ? 38 : 26, markDot = touch ? 26 : 20;
+  const markOff = (atEdge) => (atEdge ? -(markHit - markDot) / 2 - 6 : -markHit / 2);
 
   return (
     <div data-sig-jump={m.highlight !== false ? "true" : undefined}
@@ -644,8 +711,7 @@ function MarkerOverlay({ m, editable, onUpdate, onDelete, aspect = null, pagePt 
       pointerEvents: interactive ? "auto" : "none",
       cursor: interactive ? "move" : "default",
       touchAction: interactive ? "none" : undefined,
-      boxShadow: highlight ? "0 0 0 2px rgba(184,137,74,.35)" : "none",
-      overflow: "hidden"
+      boxShadow: highlight ? "0 0 0 2px rgba(184,137,74,.35)" : "none"
     }}
       onPointerDown={interactive ? (e) => startDrag(e, "move") : undefined}>
       {isSigned ? (
@@ -653,7 +719,12 @@ function MarkerOverlay({ m, editable, onUpdate, onDelete, aspect = null, pagePt 
       ) : (
         // Clipped cleanly when the name is longer than the standard box —
         // hovering the box shows the full label via the title tooltip.
-        <span style={{ padding: "2px 4px", backgroundColor: "rgba(255,255,255,.85)", borderRadius: 3, lineHeight: 1.1, textAlign: "center", pointerEvents: "none", maxWidth: "96%", whiteSpace: "nowrap", overflow: "hidden", textOverflow: "ellipsis" }}>
+        <span style={{ backgroundColor: "rgba(255,255,255,.85)", borderRadius: 3, textAlign: "center", pointerEvents: "none", maxWidth: "96%", maxHeight: "100%", overflow: "hidden",
+          ...(interactive && touch
+            // Two short lines, so a name can be read in a phone-sized box; one
+            // where two would not fit.
+            ? { fontSize: 9, lineHeight: 1.08, padding: "0 3px", display: "-webkit-box", WebkitBoxOrient: "vertical", WebkitLineClamp: canvasPx?.h && (m.h / 100) * canvasPx.h < 23 ? 1 : 2, overflowWrap: "anywhere" }
+            : { lineHeight: 1.1, padding: "2px 4px", whiteSpace: "nowrap", textOverflow: "ellipsis" }) }}>
           {m.label || "SIGN HERE"}
         </span>
       )}
@@ -665,14 +736,17 @@ function MarkerOverlay({ m, editable, onUpdate, onDelete, aspect = null, pagePt 
       )}
       {interactive && (
         <>
-          <div style={handleStyle("nw")} onPointerDown={(e) => startDrag(e, "nw")} />
-          <div style={handleStyle("ne")} onPointerDown={(e) => startDrag(e, "ne")} />
-          <div style={handleStyle("sw")} onPointerDown={(e) => startDrag(e, "sw")} />
-          <div style={handleStyle("se")} onPointerDown={(e) => startDrag(e, "se")} />
+          {grips.map(grip)}
           {onDelete && (
-            <button onPointerDown={(e) => { e.stopPropagation(); }} onClick={(e) => { e.stopPropagation(); onDelete(); }}
-              title="Remove marker"
-              style={{ position: "absolute", top: -10, right: -10, width: 18, height: 18, borderRadius: 9, backgroundColor: "#9B2C2C", color: "#F5F1E8", border: "2px solid #FAF7F0", fontSize: 11, lineHeight: "12px", padding: 0, cursor: "pointer", pointerEvents: "auto" }}>×</button>
+            <button type="button" onPointerDown={(e) => { e.stopPropagation(); pressedMark.current = true; }}
+              onClick={(e) => { e.stopPropagation(); if (pressedMark.current || e.detail === 0) onDelete(); pressedMark.current = false; }}
+              title="Remove this box" aria-label={`Remove ${m.label || "this box"}`}
+              style={{ position: "absolute", zIndex: 3, top: markOff(m.y < 3), right: markOff(m.x + m.w > 95), width: markHit, height: markHit,
+                padding: 0, border: 0, background: "none", display: "flex", alignItems: "center", justifyContent: "center", cursor: "pointer", pointerEvents: "auto" }}>
+              <span style={{ width: markDot, height: markDot, borderRadius: markDot, backgroundColor: "#C0262D", border: "2px solid #fff", boxShadow: "0 1px 5px rgba(15,26,46,.45)", display: "flex", alignItems: "center", justifyContent: "center" }}>
+                <svg width={markDot / 2} height={markDot / 2} viewBox="0 0 10 10" fill="none" stroke="#fff" strokeWidth="2.2" strokeLinecap="round" aria-hidden="true"><path d="M1.5 1.5l7 7M8.5 1.5l-7 7" /></svg>
+              </span>
+            </button>
           )}
         </>
       )}
@@ -705,7 +779,7 @@ function xlsxCellStyle(sty) {
   return { ...css, ...xlsxBorderCss(sty.bd) };
 }
 
-export function XlsxViewer({ file, markers, editable, onAddMarker, onPages, appliedSignature, cellEditable, lockedCells, onWorkbookReady, styleMap, fill = false }) {
+export function XlsxViewer({ file, markers, editable, onAddMarker, onUpdateMarker, onDeleteMarker, onPages, appliedSignature, cellEditable, lockedCells, onWorkbookReady, styleMap, fill = false }) {
   const [wb, setWb] = useState(null);
   const [sheetNames, setSheetNames] = useState([]);
   const [activeSheet, setActiveSheet] = useState(null);
@@ -714,9 +788,8 @@ export function XlsxViewer({ file, markers, editable, onAddMarker, onPages, appl
   const [editTick, setEditTick] = useState(0);
   const [armed, setArmed] = useState(false);
   const pageRef = useRef(null);
-  const longPressRef = useRef(null);
-  const isTouch = typeof window !== "undefined" &&
-    (("ontouchstart" in window) || (navigator.maxTouchPoints || 0) > 0);
+  const touch = isCoarse();
+  const [placedNote, setPlacedNote] = usePlacedNote();
 
   useEffect(() => {
     let cancelled = false;
@@ -808,52 +881,38 @@ export function XlsxViewer({ file, markers, editable, onAddMarker, onPages, appl
   };
   // Commit a signature box from a start + current point (sheet %). Shared by
   // mouse-drag, armed tap, and touch long-press.
+  // Always the standard medium field — uniform with the PDF path; the box
+  // remains resizable afterwards.
+  const placedRect = (sx, sy, cx, cy) => {
+    const vw = 22, vh = 6;
+    return { vx: clamp((sx + cx) / 2 - vw / 2, 0, 100 - vw), vy: clamp((sy + cy) / 2 - vh / 2, 0, 100 - vh), vw, vh };
+  };
   const commitBox = (sx, sy, cx, cy) => {
-    // Always the standard medium field — uniform with the PDF path; the box
-    // remains resizable afterwards.
-    const w = 22, h = 6;
-    let x = (sx + cx) / 2 - w / 2;
-    let y = (sy + cy) / 2 - h / 2;
-    if (x < 0) x = 0;
-    if (y < 0) y = 0;
-    onAddMarker(1, x, y, w, h);
+    const r = placedRect(sx, sy, cx, cy);
+    onAddMarker(1, r.vx, r.vy, r.vw, r.vh);
+    if (touch) setPlacedNote(r);
     setArmed(false);
   };
-  const clearLongPress = () => {
-    if (longPressRef.current?.timer) clearTimeout(longPressRef.current.timer);
-    longPressRef.current = null;
-  };
+  const finger = useFingerPlacing(armed, commitBox);
   const onDown = (e) => {
     if (!editable || !onAddMarker) return;
     const { x, y } = xyFrom(e);
-    // Mouse / stylus, or an explicitly armed touch → draw immediately.
-    if (e.pointerType !== "touch" || armed) { setDrawing({ sx: x, sy: y, x, y }); return; }
-    // Bare touch: one-finger drag scrolls; only a press-and-hold drops a box.
-    clearLongPress();
-    const timer = setTimeout(() => {
-      longPressRef.current = null;
-      if (navigator.vibrate) { try { navigator.vibrate(15); } catch { /* ignore */ } }
-      commitBox(x, y, x, y);
-    }, LONGPRESS_MS);
-    longPressRef.current = { timer, cx: e.clientX, cy: e.clientY };
+    if (e.pointerType === "touch") { finger.down(e, { x, y }); return; }
+    setDrawing({ sx: x, sy: y, x, y });
   };
   const onMove = (e) => {
-    if (longPressRef.current) {
-      const dx = Math.abs(e.clientX - longPressRef.current.cx);
-      const dy = Math.abs(e.clientY - longPressRef.current.cy);
-      if (dx > MOVE_CANCEL_PX || dy > MOVE_CANCEL_PX) clearLongPress();
-    }
+    finger.move(e);
     if (!drawing) return;
     const { x, y } = xyFrom(e);
     setDrawing({ ...drawing, x, y });
   };
   const onUp = () => {
-    clearLongPress();
+    finger.up();
     if (!drawing) return;
     commitBox(drawing.sx, drawing.sy, drawing.x, drawing.y);
     setDrawing(null);
   };
-  const onCancel = () => { clearLongPress(); setDrawing(null); };
+  const onCancel = () => { finger.cancel(); setDrawing(null); };
 
   const visibleSheets = cellEditable ? sheetNames.filter(s => s !== "Sheet1") : sheetNames;
   const sm = styleMap?.styles || {};
@@ -874,10 +933,11 @@ export function XlsxViewer({ file, markers, editable, onAddMarker, onPages, appl
           ))}
         </div>
       )}
-      <div ref={pageRef}
-           onPointerDown={editable ? onDown : undefined} onPointerMove={editable ? onMove : undefined}
+      {editable && touch && <PlaceBar armed={armed} setArmed={setArmed} touch what="sheet" />}
+      <div onPointerDown={editable ? onDown : undefined} onPointerMove={editable ? onMove : undefined}
            onPointerUp={editable ? onUp : undefined} onPointerLeave={editable ? onCancel : undefined} onPointerCancel={editable ? onCancel : undefined}
-           style={{ position: "relative", minHeight: 400, ...(fill ? {} : { maxHeight: 720, overflow: "auto" }), cursor: editable ? "crosshair" : "default", backgroundColor: "#fff", touchAction: editable ? (armed ? "none" : "manipulation") : undefined }}>
+           onContextMenu={editable && touch ? (e) => e.preventDefault() : undefined}
+           style={{ minHeight: 400, overflowX: "auto", ...(fill ? {} : { maxHeight: touch ? "min(720px, 66vh)" : 720, overflowY: "auto" }), cursor: editable ? "crosshair" : "default", backgroundColor: "#fff", ...(editable ? { touchAction: "manipulation", ...NO_CALLOUT } : null) }}>
         <style>{`
           .xlsx-grid { border-collapse: collapse; font-family: Calibri, Arial, sans-serif; font-size: 10pt; table-layout: fixed; width: 100%; }
           .xlsx-grid td { padding: 3px 6px; white-space: pre-wrap; overflow: hidden; word-break: break-word; ${hasStyles ? "" : "border: 1px solid rgba(15,26,46,.15); max-width: 260px;"} }
@@ -886,7 +946,11 @@ export function XlsxViewer({ file, markers, editable, onAddMarker, onPages, appl
           .xlsx-grid td.cell-editable:focus { outline: 2px solid #B8894A; outline-offset: -2px; background: #FFFDF5; }
           .xlsx-grid td.cell-locked { cursor: default; background: rgba(15,26,46,.03); color: rgba(15,26,46,.55); font-style: italic; }
         `}</style>
-        <div style={{ padding: "12px 16px", width: hasStyles ? undefined : "max-content", minWidth: "100%" }}>
+        {/* Boxes are measured against the WHOLE sheet, scrolled or not: that is
+            what the server stamps against, and measuring the visible window put a
+            box somewhere else whenever a wide sheet had been scrolled first. */}
+        <div ref={pageRef} data-marker-parent style={{ position: "relative", minHeight: 400, width: hasStyles ? undefined : "max-content", minWidth: "100%" }}>
+        <div style={{ padding: "12px 16px" }}>
           {/* Uploaded (unstyled) sheets take their natural width so wide sheets stay
               readable and scroll horizontally inside this viewer, instead of being
               crushed to fit. Styled templates keep their fixed 100% layout. */}
@@ -932,7 +996,9 @@ export function XlsxViewer({ file, markers, editable, onAddMarker, onPages, appl
           </table>
         </div>
         {markers.map((m, i) => (
-          <MarkerOverlay key={m.id || i} m={{ ...m, signedDataUrl: m.signedDataUrl || appliedSignature }} />
+          <MarkerOverlay key={m.id || i} m={{ ...m, signedDataUrl: m.signedDataUrl || appliedSignature }} editable={editable}
+            onUpdate={editable && onUpdateMarker ? (b) => onUpdateMarker(m.id, { ...b, page: m.page || 1 }) : undefined}
+            onDelete={editable && onDeleteMarker ? () => onDeleteMarker(m.id) : undefined} />
         ))}
         {drawing && (
           <div style={{
@@ -942,29 +1008,11 @@ export function XlsxViewer({ file, markers, editable, onAddMarker, onPages, appl
             border: "2px dashed #B8894A", backgroundColor: "rgba(184,137,74,.18)", pointerEvents: "none"
           }} />
         )}
-      </div>
-      {editable && (
-        <div className="px-4 py-3 border-t flex items-center gap-3 flex-wrap" style={{ borderColor: "rgba(15,26,46,.08)" }}>
-          {armed ? (
-            <>
-              <span className="inline-flex items-center gap-2 text-xs font-medium" style={{ color: "#B8894A" }}>
-                <span className="inline-block w-2 h-2 rounded-full" style={{ backgroundColor: "#B8894A" }} />
-                Tap the sheet where the signature should go
-              </span>
-              <button type="button" className="btn-ghost text-xs" onClick={() => setArmed(false)}>Cancel</button>
-            </>
-          ) : (
-            <>
-              <button type="button" className="btn-primary text-xs" onClick={() => setArmed(true)}>+ Add signature box</button>
-              <span className="text-xs opacity-55">
-                {isTouch
-                  ? "Tap “Add signature box”, then tap the sheet — or press and hold the sheet. Scroll freely with one finger."
-                  : "Click “Add signature box” then click the sheet, or click-drag to size it."}
-              </span>
-            </>
-          )}
+        {finger.holding && <HoldingBox r={placedRect(finger.holding.x, finger.holding.y, finger.holding.x, finger.holding.y)} />}
+        {placedNote}
         </div>
-      )}
+      </div>
+      {editable && !touch && <PlaceBar armed={armed} setArmed={setArmed} what="sheet" />}
       {cellEditable && <div className="text-xs opacity-60 px-4 py-2 border-t" style={{ borderColor: "rgba(15,26,46,.08)" }}>Click any cell to edit its value.</div>}
     </div>
   );
