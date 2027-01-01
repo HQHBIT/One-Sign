@@ -14,6 +14,7 @@ import { fileURLToPath } from "node:url";
 import { config } from "dotenv";
 import bcrypt from "bcryptjs";
 import { PDFDocument } from "pdf-lib";
+import { openSigned } from "./support/open-signed.mjs";
 
 const HERE = path.dirname(fileURLToPath(import.meta.url));
 const SERVER = path.join(HERE, "..");
@@ -125,7 +126,7 @@ try {
   const signed = await fs.readFile(path.join(UPLOADS, "signed", `${c.id}.signed.pdf`)).catch(() => null);
   // One page: the audit page a fully signed document used to gain was removed
   // (owner, 2026-11-02).
-  ck(!!signed && signed.length > pdfBytes.length + 100 && (await PDFDocument.load(signed)).getPageCount() === 1, "the signed PDF exists and is stamped, with no page added");
+  ck(!!signed && signed.length > pdfBytes.length + 100 && (await openSigned(signed)).getPageCount() === 1, "the signed PDF exists and is stamped, with no page added");
 
   // ---- single-approver: without addDate nothing is added ----
   c = await createSingle(BASE);

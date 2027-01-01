@@ -6,6 +6,7 @@ import jwt from "jsonwebtoken";
 import bcrypt from "bcryptjs";
 import mysql from "mysql2/promise";
 import { PDFDocument } from "pdf-lib";
+import { openSigned } from "./support/open-signed.mjs";
 import fs from "node:fs";
 import path from "node:path";
 
@@ -55,7 +56,7 @@ if (reqId) {
   const storedPath = path.resolve("server/uploads/documents", reqId + ".pdf");
   stored = fs.existsSync(storedPath) ? fs.readFileSync(storedPath) : null;
 }
-check("stored document exists + valid PDF", !!stored && (await PDFDocument.load(stored)).getPageCount() === 1);
+check("stored document exists + valid PDF", !!stored && (await openSigned(stored)).getPageCount() === 1);
 check("stored document is stamped (bigger than plain input)", !!stored && stored.length > pdfBytes.length + 100);
 
 // cleanup

@@ -11,6 +11,7 @@
 //   signature visible — replacing the old sidecar "manifest" that recorded a
 //   signature without ever applying one.
 // ============================================================
+import crypto from "node:crypto";
 import fs from "fs/promises";
 import path from "path";
 import { fileURLToPath } from "url";
@@ -101,6 +102,11 @@ async function applyStamps(wb, stamps) {
       editAs: "oneCell",
     });
   }
+  // A picture on a sheet can be dragged by anyone. Protecting the sheet pins the
+  // signature and the figures it was given for; cells can still be selected.
+  await ws.protect(crypto.randomBytes(24).toString("hex"), {
+    objects: false, scenarios: false, selectLockedCells: true, selectUnlockedCells: true, spinCount: 10000,
+  });
 }
 
 /**

@@ -29,6 +29,8 @@ import { execute, queryOne } from "../db.js";
 import { authRequired, signScopedToken } from "../auth.js";
 import { createPass, redeemPass, peekPass, PASS_TTL_MS } from "../hrmsHandoff.js";
 import { readStored } from "../filestore.js";
+import { openOurLock } from "../sealPdf.js";
+import { recordIssued } from "../signRegister.js";
 import { UPLOAD_CEILING_BYTES, uploadSizeError } from "../uploadLimits.js";
 import { raiseDirectRequest, withdrawRequest, DirectRequestError } from "./requests.js";
 import { sendSignature } from "./users.js";
@@ -197,7 +199,11 @@ router.get("/documents/:id/signed", logged("GET /documents/:id/signed"), systemO
       return res.status(409).json({ error: "not_signed" });
     }
     res.type("application/pdf");
-    res.send(await readStored("signed", doc.signed_file_path));
+    // Another system may have to read or join this file, which a locked PDF can
+    // refuse. The signature is merged into its page either way.
+    const bytes = await openOurLock(await readStored("signed", doc.signed_file_path));
+    await recordIssued(bytes, { requestId: doc.request_id });
+    res.send(bytes);
   } catch (e) { next(e); }
 });
 

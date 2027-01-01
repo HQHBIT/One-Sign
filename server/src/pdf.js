@@ -4,6 +4,7 @@ import path from "path";
 import { fileURLToPath } from "url";
 import { bakeOrientationPlan } from "./pdf-rotation.js";
 import { drawVerified, clearOfDates } from "./verifiedTag.js";
+import { openOurLock } from "./sealPdf.js";
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const SIGNED_DIR = path.join(__dirname, "..", "uploads", "signed");
@@ -95,7 +96,7 @@ export async function stampPdfMulti({ srcPath, stamps, outName }) {
 // page; the owner asked for it gone (2026-11-02) and the whole trace now lives
 // in Admin → Signature register, which is the place to read it.
 export async function stampPdfMultiBytes({ srcBytes, stamps, verifyUrl = null }) {
-  const pdf = await PDFDocument.load(srcBytes);
+  const pdf = await PDFDocument.load(await openOurLock(srcBytes));
   const font = await pdf.embedFont(StandardFonts.Helvetica);
   const bold = stamps.some((s) => s.signNo) ? await pdf.embedFont(StandardFonts.HelveticaBold) : null;
 
@@ -184,7 +185,7 @@ function drawTextInBox(page, font, text, place, { maxSize = 24, color = rgb(0.1,
 // Returns the new bytes and a parallel array indicating which pages were rotated
 // (0 = unchanged, 90 = rotated CW).
 export async function bakeOrientation(srcBytes, targetOrientation) {
-  const src = await PDFDocument.load(srcBytes);
+  const src = await PDFDocument.load(await openOurLock(srcBytes));
   const srcPages = src.getPages();
 
   // pdf-lib's embedPage throws MissingPageContentsEmbeddingError for pages that
@@ -232,7 +233,7 @@ export async function bakeOrientation(srcBytes, targetOrientation) {
 export async function bakeUniformRotation(srcBytes, quarterTurns) {
   const turns = ((((quarterTurns | 0) % 4) + 4) % 4);
   if (turns === 0) return { bakedBytes: srcBytes, pageRotations: [] };
-  const pdf = await PDFDocument.load(srcBytes);
+  const pdf = await PDFDocument.load(await openOurLock(srcBytes));
   for (const p of pdf.getPages()) {
     p.setRotation(degrees((p.getRotation().angle + turns * 90) % 360));
   }
@@ -267,7 +268,7 @@ function drawEmbeddedRotated(page, embedded, rotation, visW, visH) {
 // Coordinates are percentages of the page (same convention as stampPdfMulti).
 //   marks: [{ type: 'signature'|'date', signaturePath?, signatureBytes?, text?, page, x, y, w, h }]
 export async function applySelfMarks(pdfBytes, marks) {
-  const pdf = await PDFDocument.load(pdfBytes);
+  const pdf = await PDFDocument.load(await openOurLock(pdfBytes));
   const font = await pdf.embedFont(StandardFonts.Helvetica);
   const cache = new Map();
   async function embed(p, given) {

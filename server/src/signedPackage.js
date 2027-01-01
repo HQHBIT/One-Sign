@@ -20,6 +20,8 @@
 import { PDFDocument } from "pdf-lib";
 import { query } from "./db.js";
 import { readStored } from "./filestore.js";
+import { lockOrWarn, openOurLock } from "./sealPdf.js";
+import { recordIssued } from "./signRegister.js";
 
 const PDF = "application/pdf";
 const XLSX = "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet";
@@ -50,7 +52,7 @@ export async function signedPackage(row) {
   let included = 0;
 
   const append = async (bytes) => {
-    const src = await PDFDocument.load(bytes, { ignoreEncryption: false, updateMetadata: false });
+    const src = await PDFDocument.load(await openOurLock(bytes), { ignoreEncryption: false, updateMetadata: false });
     const pages = await out.copyPages(src, src.getPageIndices());
     pages.forEach((p) => out.addPage(p));
   };
@@ -80,7 +82,9 @@ export async function signedPackage(row) {
 
   if (!included) return { bytes: signed, filename, combined: false, included: 0, others, skipped };
   out.setTitle(`${baseName(row.file_name)} (signed, with supporting documents)`);
-  return { bytes: Buffer.from(await out.save()), filename, combined: true, included, others, skipped };
+  const bytes = await lockOrWarn(await out.save());
+  await recordIssued(bytes, { requestId: row.id });
+  return { bytes, filename, combined: true, included, others, skipped };
 }
 
 /**

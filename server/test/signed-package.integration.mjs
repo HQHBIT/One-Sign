@@ -20,6 +20,7 @@ import path from "node:path";
 import { fileURLToPath } from "node:url";
 import jwt from "jsonwebtoken";
 import { PDFDocument } from "pdf-lib";
+import { openSigned } from "./support/open-signed.mjs";
 
 const SERVER_DIR = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
 const { query, execute, getPool, initDb } = await import("../src/db.js");
@@ -39,7 +40,7 @@ async function pdf(width, pages) {
   for (let i = 0; i < pages; i++) d.addPage([width, 700]);
   return Buffer.from(await d.save());
 }
-const widths = async (bytes) => (await PDFDocument.load(bytes)).getPages().map((p) => Math.round(p.getWidth()));
+const widths = async (bytes) => (await openSigned(bytes)).getPages().map((p) => Math.round(p.getWidth()));
 
 const REQ = `u_sp_req_${T}`, APP = `u_sp_app_${T}`, OTHER = `u_sp_oth_${T}`;
 const R_FULL = `req_spf_${T}`, R_BARE = `req_spb_${T}`, R_XLSX = `req_spx_${T}`, R_CONF = `req_spc_${T}`;
@@ -128,7 +129,7 @@ try {
   const pkg = await signedPackage(row);
   const big = await packageAttachments(row, 20 * 1024 * 1024);
   check("email: the package PDF, then the spreadsheet beside it",
-    big.length === 2 && big[0].type === "application/pdf" && big[0].bytes.equals(pkg.bytes) && big[1].filename === "Costing.xlsx", JSON.stringify(big.map((b) => b.filename)));
+    big.length === 2 && big[0].type === "application/pdf" && String(await widths(big[0].bytes)) === String(await widths(pkg.bytes)) && big[1].filename === "Costing.xlsx", JSON.stringify(big.map((b) => b.filename)));
   const tight = await packageAttachments(row, mainSigned.length + 10);
   check("email: too big for the package — the signed document alone", tight.length === 1 && tight[0].bytes.equals(mainSigned));
   check("email: too big even for that — nothing", (await packageAttachments(row, 10)).length === 0);

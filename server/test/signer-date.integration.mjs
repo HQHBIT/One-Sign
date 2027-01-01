@@ -8,6 +8,7 @@ import jwt from "jsonwebtoken";
 import bcrypt from "bcryptjs";
 import mysql from "mysql2/promise";
 import { PDFDocument } from "pdf-lib";
+import { openSigned } from "./support/open-signed.mjs";
 import fs from "node:fs";
 import path from "node:path";
 
@@ -65,7 +66,7 @@ const signedPath = path.resolve("server/uploads/signed", reqId + ".signed.pdf");
 const signed = (reqId && fs.existsSync(signedPath)) ? fs.readFileSync(signedPath) : null;
 // One page in, one page out: the Signature Audit Report that briefly made this
 // two pages was removed again (owner, 2026-11-02).
-check("signed doc exists + valid PDF", !!signed && (await PDFDocument.load(signed)).getPageCount() === 1);
+check("signed doc exists + valid PDF", !!signed && (await openSigned(signed)).getPageCount() === 1);
 check("signed doc is stamped (bigger than plain input)", !!signed && signed.length > pdfBytes.length + 100);
 
 // cleanup
