@@ -46,15 +46,74 @@ export function StyleTag() {
       .ink-grad { background: linear-gradient(135deg, var(--c-ink) 0%, var(--c-ink-soft) 100%); }
       /* font-size 16px on small screens so iOS Safari doesn't auto-zoom
          when an input is focused. Scaled down for tighter desktop layout. */
-      input[type="text"], input[type="email"], input[type="password"], textarea, select {
+      input:not([type]), input[type="text"], input[type="email"], input[type="password"], input[type="date"], input[type="search"],
+      input[type="number"], input[type="tel"], input[type="url"], textarea, select {
         background: var(--c-paper); border: 1px solid var(--c-ink-18); border-radius: 6px;
         padding: 10px 12px; font-size: 16px; color: var(--c-ink); outline: none;
       }
       @media (min-width: 640px) {
-        input[type="text"], input[type="email"], input[type="password"], textarea, select {
+        input:not([type]), input[type="text"], input[type="email"], input[type="password"], input[type="date"], input[type="search"],
+        input[type="number"], input[type="tel"], input[type="url"], textarea, select {
           font-size: 14px;
         }
       }
+      /* These rules outrank the utility classes, so the two boxes that need
+         other padding say so here: room for a search icon, and a box that sits
+         in a line of text or a table row. */
+      input.pl-9 { padding-left: 36px; }
+      input.sf-inline { padding: 4px 8px; }
+      @media (min-width: 640px) { input.sf-inline { font-size: 13px; } }
+
+      /* Select boxes. Everywhere: our own arrow, clear of the edge and of a long
+         name. Where the browser lets a page draw the list (Chrome and Edge), the
+         list is ours too: as wide as its box, directly under it, or above it
+         when there is no room below. Phones keep their own full-screen picker. */
+      select {
+        appearance: none; -webkit-appearance: none; cursor: pointer; max-width: 100%; text-align: left; line-height: 1.4;
+        padding-right: 34px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
+        background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='16' height='16' fill='none' stroke='%230F1A2E' stroke-opacity='.6' stroke-width='1.8' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='M4 6l4 4 4-4'/%3E%3C/svg%3E");
+        background-repeat: no-repeat; background-position: right 10px center;
+      }
+      select:hover:not(:disabled) { border-color: var(--c-ink-35, rgba(15,26,46,.35)); }
+      select:disabled { opacity: .55; cursor: not-allowed; }
+      @supports (appearance: base-select) {
+        @media (min-width: 640px) and (pointer: fine) {
+          select, select::picker(select) { appearance: base-select; }
+          select::picker-icon { display: none; }
+          /* A long name stops before the arrow. */
+          select { overflow: clip; overflow-clip-margin: content-box; }
+          select::picker(select) {
+            box-sizing: border-box; min-width: anchor-size(width); max-width: min(440px, calc(100vw - 16px)); max-height: min(320px, 45vh);
+            /* Down unless it would not fit; the browser's own rule is whichever side is roomier. */
+            position-try-order: normal; position-try-fallbacks: flip-block, flip-inline, flip-block flip-inline;
+            margin: 4px 0; padding: 4px; overflow: auto; overscroll-behavior: contain;
+            background: var(--c-paper); color: var(--c-ink); border: 1px solid var(--c-ink-18); border-radius: 10px;
+            box-shadow: 0 12px 32px rgba(15,26,46,.18); font: 400 14px/1.4 'IBM Plex Sans', system-ui, sans-serif;
+          }
+          select option { display: flex; align-items: center; gap: 8px; min-height: 36px; padding: 7px 10px; border-radius: 6px; white-space: normal; overflow-wrap: anywhere; cursor: pointer; }
+          select option:hover, select option:focus { background: rgba(15,26,46,.06); outline: none; }
+          select option:focus-visible { box-shadow: inset 0 0 0 2px var(--c-gold); }
+          select option:checked { background: var(--c-gold-15); font-weight: 500; }
+          select option:disabled { opacity: .45; cursor: not-allowed; }
+          select option::checkmark { order: 1; margin-left: auto; color: var(--c-gold-deep); }
+          /* The list is drawn above the dark display's layer, so it turns itself. */
+          :root:has([data-invert-layer]) select::picker(select) { filter: invert(1); }
+          :root:has([data-invert-layer][data-variant="natural"]) select::picker(select) { filter: invert(1) hue-rotate(180deg); }
+          :root:has([data-invert-layer][data-variant="grayscale"]) select::picker(select) { filter: invert(1) grayscale(1) contrast(1.2); }
+        }
+      }
+
+      /* Popover.jsx. Above every dialog (z-50, z-60), below the dark display. */
+      .sf-pop {
+        position: fixed; z-index: 70; box-sizing: border-box; max-width: calc(100vw - 16px); overflow-y: auto; overscroll-behavior: contain;
+        background: var(--c-paper); color: var(--c-ink); border: 1px solid var(--c-ink-10); box-shadow: 0 10px 30px rgba(15,26,46,.18);
+      }
+      .sf-pop button:focus-visible { outline: 2px solid var(--c-gold); outline-offset: -2px; }
+
+      /* A button that is only an icon: small to look at, big enough to press. */
+      .sf-icon-btn { display: inline-flex; align-items: center; justify-content: center; flex-shrink: 0; width: 28px; height: 28px; border-radius: 6px; transition: background .15s, opacity .15s; }
+      .sf-icon-btn:hover { background: rgba(15,26,46,.07); }
+      @media (pointer: coarse), (max-width: 1023px) { .sf-icon-btn { width: 36px; height: 36px; } }
       input:focus, textarea:focus, select:focus { border-color: var(--c-gold); box-shadow: 0 0 0 3px var(--c-gold-15); }
       .btn-primary { background: var(--c-ink); color: var(--c-cream); padding: 10px 18px; border-radius: 6px; font-weight: 500; font-size: 14px; display: inline-flex; align-items: center; gap: 8px; transition: all .15s; border: 1px solid var(--c-ink); }
       .btn-primary:hover:not(:disabled) { background: var(--c-ink-soft); }
@@ -96,10 +155,6 @@ export function StyleTag() {
       .sf-hold-fill { animation: sfHold linear both; }
 
       @media (max-width: 639px) {
-        /* iOS zooms the page, and leaves it zoomed, when a field under 16px is
-           tapped. These kinds were missed by the rule above. */
-        input:not([type]), input[type="date"], input[type="search"], input[type="number"], input[type="tel"] { font-size: 16px; }
-
         /* WideTable.jsx: one card per row, the column's name beside its value. */
         .sf-wide table, .sf-wide tbody { display: block; width: 100%; }
         .sf-wide thead { display: none; }
@@ -126,6 +181,11 @@ export function StyleTag() {
         .sf-path-card > .sf-path-foot { min-height: 0; flex: 1 1 40%; }
         .sf-path-arrow { width: 100% !important; height: 22px; }
         .sf-path-arrow svg { transform: rotate(90deg); }
+      }
+      /* Between a phone and a full screen the same tables stay tables, but fold
+         their lines instead of running off the side. */
+      @media (min-width: 640px) and (max-width: 1279px) {
+        .sf-wide th, .sf-wide td { white-space: normal; padding-left: 8px; padding-right: 8px; overflow-wrap: break-word; }
       }
       .divider-rule { height: 1px; background: linear-gradient(to right, transparent, var(--c-ink-18), transparent); }
       @keyframes slideIn { from { transform: translateY(10px); opacity: 0; } to { transform: translateY(0); opacity: 1; } }

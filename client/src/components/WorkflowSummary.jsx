@@ -17,7 +17,7 @@ export function WorkflowSummary({ req, teams }) {
               <div style={{ width: 4, borderRadius: 2, backgroundColor: c }} />
               <div className="flex-1 text-sm">
                 <div className="flex items-center gap-2">
-                  <span className="font-medium">Step {step.order} · {team?.name}</span>
+                  <span className="font-medium">Step {step.order}{team ? ` · ${team.name}` : ""}</span>
                   <StepStatusPill status={step.status} />
                 </div>
                 <div className="text-xs opacity-70 mt-1">
