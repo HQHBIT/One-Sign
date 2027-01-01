@@ -13,6 +13,7 @@
 import { useEffect, useRef, useState } from "react";
 import { Folder, FolderOpen, FolderPlus, Check, X, Ellipsis, Pencil, Trash2, ChevronRight } from "lucide-react";
 import { useConfirmation } from "../lib/useConfirm.jsx";
+import { MenuButton } from "./Popover.jsx";
 
 const DRAG_TYPE = "text/x-request-id";
 
@@ -25,7 +26,7 @@ function NameBox({ initial = "", placeholder, onSave, onCancel }) {
   return (
     <div className="flex items-center gap-1">
       <input ref={ref} value={value} maxLength={60} placeholder={placeholder}
-        className="text-sm px-2 py-1 rounded" style={{ minWidth: 140 }}
+        className="sf-inline" style={{ minWidth: 140 }}
         onChange={(e) => setValue(e.target.value)}
         onKeyDown={(e) => { if (e.key === "Enter") save(); if (e.key === "Escape") onCancel(); }}
         onBlur={save} />
@@ -63,14 +64,6 @@ function DropTile({ active, onDropRequest, onClick, children, title }) {
 export function FolderStrip({ folders, current, creating, onCreatingChange, onOpen, onCreate, onRename, onDelete, onMove }) {
   const confirm = useConfirmation();
   const [renaming, setRenaming] = useState(null);   // folder id
-  const [menuFor, setMenuFor] = useState(null);     // folder id with the ⋯ menu open
-  const menuRef = useRef(null);
-  useEffect(() => {
-    if (!menuFor) return;
-    const close = (e) => { if (menuRef.current && !menuRef.current.contains(e.target)) setMenuFor(null); };
-    document.addEventListener("mousedown", close);
-    return () => document.removeEventListener("mousedown", close);
-  }, [menuFor]);
 
   const open = current ? folders.find((f) => f.id === current) : null;
 
@@ -78,7 +71,6 @@ export function FolderStrip({ folders, current, creating, onCreatingChange, onOp
   if (!folders.length && !creating) return null;
 
   const remove = async (f) => {
-    setMenuFor(null);
     const ok = await confirm({
       title: `Delete "${f.name}"?`,
       message: f.count
@@ -114,7 +106,7 @@ export function FolderStrip({ folders, current, creating, onCreatingChange, onOp
   return (
     <div className="mt-6 flex items-center gap-2 flex-wrap">
       {folders.map((f) => (
-        <div key={f.id} className="relative flex items-center" ref={menuFor === f.id ? menuRef : null}>
+        <div key={f.id} className="flex items-center">
           {renaming === f.id ? (
             <span className="flex items-center gap-2 px-3 py-2 rounded-lg" style={{ border: "1px solid var(--c-gold)" }}>
               <Folder size={14} className="opacity-60" />
@@ -130,21 +122,18 @@ export function FolderStrip({ folders, current, creating, onCreatingChange, onOp
             </DropTile>
           )}
           {renaming !== f.id && (
-            <button className="btn-ghost text-xs px-1 ml-0.5" title="Rename or delete" aria-label={`Options for ${f.name}`}
-              onClick={() => setMenuFor(menuFor === f.id ? null : f.id)}>
-              <Ellipsis size={13} />
-            </button>
-          )}
-          {menuFor === f.id && (
-            <div className="absolute left-0 top-full mt-1 z-20 rounded-lg overflow-hidden text-sm"
-              style={{ backgroundColor: "var(--c-paper)", border: "1px solid var(--c-ink-10)", boxShadow: "0 8px 24px rgba(15,26,46,.16)", minWidth: 150 }}>
-              <button className="w-full text-left px-3 py-2 flex items-center gap-2 hover:bg-black/5" onClick={() => { setMenuFor(null); setRenaming(f.id); }}>
-                <Pencil size={13} className="opacity-70" /> Rename
-              </button>
-              <button className="w-full text-left px-3 py-2 flex items-center gap-2 hover:bg-black/5" style={{ color: "var(--c-rust-deep)" }} onClick={() => remove(f)}>
-                <Trash2 size={13} className="opacity-80" /> Delete
-              </button>
-            </div>
+            <MenuButton className="btn-ghost text-xs px-1 ml-0.5" title="Rename or delete" aria-label={`Options for ${f.name}`} minWidth={160} button={<Ellipsis size={13} />}>
+              {(close) => (
+                <>
+                  <button className="w-full text-left px-3 py-2 flex items-center gap-2 hover:bg-black/5" onClick={() => { close(); setRenaming(f.id); }}>
+                    <Pencil size={13} className="opacity-70" /> Rename
+                  </button>
+                  <button className="w-full text-left px-3 py-2 flex items-center gap-2 hover:bg-black/5" style={{ color: "var(--c-rust-deep)" }} onClick={() => { close(); remove(f); }}>
+                    <Trash2 size={13} className="opacity-80" /> Delete
+                  </button>
+                </>
+              )}
+            </MenuButton>
           )}
         </div>
       ))}

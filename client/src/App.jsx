@@ -517,7 +517,7 @@ export default function App() {
 
   return (
     <ConfirmContext.Provider value={confirm}>
-    <div className="min-h-screen" style={{ fontFamily: "'IBM Plex Sans', system-ui, sans-serif", backgroundColor: "var(--c-cream)", color: "var(--c-ink)" }}>
+    <div data-app-root className="min-h-screen" style={{ fontFamily: "'IBM Plex Sans', system-ui, sans-serif", backgroundColor: "var(--c-cream)", color: "var(--c-ink)" }}>
       <StyleTag />
       {verifying ? (
         // Checking a signature needs no account and must not wait on the
@@ -1898,15 +1898,15 @@ function PreviewDrawer({ req, onClose, users, teams, user, fullPage = false }) {
   return (
     <div className={`fixed inset-0 z-40 flex items-stretch ${documentFrame(fullPage).outer}`} style={{ backgroundColor: documentFrame(fullPage).backdrop }} onClick={documentFrame(fullPage).closeOnBackdrop ? onClose : undefined}>
       <div className={`bg-white w-full ${documentFrame(fullPage).width} overflow-auto anim-in`} style={{ backgroundColor: "var(--c-cream)" }} onClick={e => e.stopPropagation()}>
-        <div className="p-4 sm:p-6 flex items-center justify-between gap-2 border-b"
+        <div className="p-4 sm:p-6 flex max-sm:flex-wrap items-center justify-between gap-2 border-b"
           style={{
             borderColor: "var(--c-ink-10)",
             paddingTop: "max(16px, env(safe-area-inset-top))"
           }}>
-          <div className="min-w-0 flex-1">
-            <div className="font-display text-lg sm:text-2xl truncate">{req.fileName}</div>
+          <div className="min-w-0 flex-1 order-1">
+            <div className="font-display text-lg sm:text-2xl truncate" title={req.fileName}>{req.fileName}</div>
             <div className="text-[10px] sm:text-xs opacity-60 mt-0.5 sm:mt-1 truncate">
-              {teams.find(t => t.id === req.targetTeamId)?.name} · from {users.find(u => u.id === req.requestorId)?.name || "—"} · {fmt(req.createdAt)}
+              {[teams.find(t => t.id === req.targetTeamId)?.name, `from ${users.find(u => u.id === req.requestorId)?.name || "—"}`, fmt(req.createdAt)].filter(Boolean).join(" · ")}
             </div>
             {req.status === "approved" && req.finalizedAt && (
               <div className="text-[10px] sm:text-xs mt-0.5 font-medium" style={{ color: "var(--c-forest)" }}>
@@ -1919,7 +1919,7 @@ function PreviewDrawer({ req, onClose, users, teams, user, fullPage = false }) {
               </div>
             )}
           </div>
-          <div className="flex flex-wrap items-center justify-end gap-1 sm:gap-2 shrink-0">
+          <div className="flex flex-wrap items-center sm:justify-end gap-1 sm:gap-2 shrink-0 max-w-full max-sm:basis-full order-3 sm:order-2">
             {req.confidential && <ConfidentialBadge />}
             {/* Take the document away right here — the approved email deep-links
                 into this drawer, so the download mustn't require backing out to
@@ -1929,8 +1929,8 @@ function PreviewDrawer({ req, onClose, users, teams, user, fullPage = false }) {
             {!locked && !req.filesPurgedAt && <DownloadBtn req={req} user={user} />}
             {!locked && !req.filesPurgedAt && <PrintBtn req={req} />}
             <StatusPill status={req.status} />
-            <button onClick={onClose} className="btn-ghost text-xs"><X size={14} /></button>
           </div>
+          <button onClick={onClose} className="btn-ghost text-xs shrink-0 order-2 sm:order-3" aria-label="Close"><X size={14} /></button>
         </div>
         <div className="p-4 sm:p-6">
           {req.workflow?.length > 0 && <WorkflowSummary req={req} teams={teams} />}
@@ -2821,19 +2821,20 @@ function ApproveDrawer({ req, user, users, teams, approveRequest, rejectRequest,
       <div className={`w-full ${documentFrame(fullPage).width} flex flex-col anim-in`} style={{ backgroundColor: "var(--c-cream)" }} onClick={e => e.stopPropagation()}>
 
         {/* ── Fixed header with Jump-to-Signature ── */}
-        <div className="px-4 sm:px-6 py-3 sm:py-4 flex items-center gap-2 sm:gap-3 border-b shrink-0"
+        <div className="px-4 sm:px-6 py-3 sm:py-4 flex max-sm:flex-wrap items-center gap-2 sm:gap-3 border-b shrink-0"
           style={{
             borderColor: "var(--c-ink-10)",
             paddingTop: "max(12px, env(safe-area-inset-top))"
           }}>
-          <div className="min-w-0 flex-1">
-            <div className="font-display text-base sm:text-xl truncate">{req.fileName}</div>
+          {/* On a phone: the name and the close button, then the actions underneath. */}
+          <div className="min-w-0 flex-1 order-1">
+            <div className="font-display text-base sm:text-xl truncate" title={req.fileName}>{req.fileName}</div>
             <div className="text-[10px] sm:text-xs opacity-60 mt-0.5 truncate">
               {actingFor && <span className="font-medium">On behalf of {actingFor.name} · </span>}
-              {teams.find(t => t.id === req.targetTeamId)?.name} · from {fromName || "—"} · {fmt(req.createdAt)}
+              {[teams.find(t => t.id === req.targetTeamId)?.name, `from ${fromName || "—"}`, fmt(req.createdAt)].filter(Boolean).join(" · ")}
             </div>
           </div>
-          <div className="flex items-center gap-1 sm:gap-2 shrink-0">
+          <div className="flex flex-wrap items-center gap-1 sm:gap-2 shrink-0 max-w-full max-sm:basis-full order-3 sm:order-2">
             {req.confidential && <ConfidentialBadge />}
             {/* An approver can take the document away, read it properly, and come
                 back to sign later. DownloadBtn returns null for a confidential
@@ -2844,12 +2845,12 @@ function ApproveDrawer({ req, user, users, teams, approveRequest, rejectRequest,
             {canApprove && !locked && markers.length > 0 && (
               <button onClick={jumpToSig} className="btn-primary text-xs px-2 sm:px-3" title="Jump to signature zone"
                 style={{ backgroundColor: "#B8894A" }}>
-                <ChevronDown size={13} /> <span className="hidden sm:inline">Go to signature</span>
+                <ChevronDown size={13} /> Go to signature
               </button>
             )}
             <StatusPill status={req.status} />
-            <button onClick={onClose} className="btn-ghost text-xs"><X size={14} /></button>
           </div>
+          <button onClick={onClose} className="btn-ghost text-xs shrink-0 order-2 sm:order-3" aria-label="Close"><X size={14} /></button>
         </div>
 
         {/* ── Single scrollable body ── */}
@@ -2963,7 +2964,7 @@ function ApproveDrawer({ req, user, users, teams, approveRequest, rejectRequest,
                       <MessageSquare size={14} /> <span className="hidden sm:inline">Recommend changes</span><span className="sm:hidden">Changes</span>
                     </button>
                   )}
-                  <button className="btn-primary" onClick={enterPreview}><Eye size={14} /> <span className="hidden sm:inline">Preview & </span>approve</button>
+                  <button className="btn-primary" onClick={enterPreview}><Eye size={14} /> <span className="hidden sm:inline">Preview & approve</span><span className="sm:hidden">Approve</span></button>
                 </div>
               </>
             )}
@@ -3706,7 +3707,7 @@ function OnboardTeam({ teams, users, saveTeams, saveUsers, refresh, notify, back
 
           {rows.length > 0 && (
             <div className="card overflow-hidden">
-              <div className="hidden sm:grid grid-cols-12 text-[10px] tracking-wider uppercase opacity-50 px-4 py-3 border-b" style={{ borderColor: "var(--c-ink-08)" }}>
+              <div className="hidden sm:grid grid-cols-12 gap-x-3 text-[10px] tracking-wider uppercase opacity-50 px-4 py-3 border-b" style={{ borderColor: "var(--c-ink-08)" }}>
                 <div className="col-span-4">Name</div>
                 <div className="col-span-5">Email</div>
                 <div className="col-span-2">Role</div>
@@ -3715,7 +3716,7 @@ function OnboardTeam({ teams, users, saveTeams, saveUsers, refresh, notify, back
               {rows.map((r, i) => {
                 const emailOk = r.email && /@/.test(r.email);
                 return (
-                  <div key={i} className="grid grid-cols-12 items-center gap-y-2 px-4 py-3 sm:py-2 border-b text-sm" style={{ borderColor: "rgba(15,26,46,.06)" }}>
+                  <div key={i} className="grid grid-cols-12 items-center gap-x-3 gap-y-2 px-4 py-3 sm:py-2 border-b text-sm" style={{ borderColor: "rgba(15,26,46,.06)" }}>
                     <div className="col-span-12 sm:col-span-4">
                       <input type="text" aria-label={`Name of person ${i + 1}`} value={r.name} onChange={e => updateRow(i, { name: e.target.value })}
                         className="w-full text-sm" placeholder="Full name" />
@@ -3734,7 +3735,7 @@ function OnboardTeam({ teams, users, saveTeams, saveUsers, refresh, notify, back
                       </select>
                     </div>
                     <div className="col-span-2 sm:col-span-1 text-right">
-                      <button className="opacity-40 hover:opacity-100" title="Remove this person" aria-label={`Remove person ${i + 1}`} onClick={() => removeRow(i)}><X size={13} /></button>
+                      <button className="sf-icon-btn opacity-60 hover:opacity-100" title="Remove this person" aria-label={`Remove person ${i + 1}`} onClick={() => removeRow(i)}><X size={13} /></button>
                     </div>
                   </div>
                 );
@@ -3923,6 +3924,8 @@ function triggerDownload(blob, filename) {
   setTimeout(() => URL.revokeObjectURL(url), 3000);
 }
 
+// Name, email, role, team, password, actions.
+const USER_COLUMNS = "minmax(0,1.5fr) minmax(0,1.6fr) 150px minmax(0,1.3fr) 150px 112px";
 function AdminUsers({ users, teams, saveUsers, back, notify }) {
   const [adding, setAdding] = useState(false);
   const [bulkOpen, setBulkOpen] = useState(false);
@@ -4071,9 +4074,9 @@ function AdminUsers({ users, teams, saveUsers, back, notify }) {
     <div className="flex items-center gap-1 mt-1">
       <input autoFocus value={itsDraft} onChange={e => setItsDraft(e.target.value)}
         onKeyDown={e => { if (e.key === "Enter") saveIts(u); else if (e.key === "Escape") setEditingItsId(null); }}
-        placeholder="ITS id" className="text-xs font-mono px-1.5 py-0.5 rounded border w-32" style={{ borderColor: "var(--c-ink-10)", background: "var(--c-cream)" }} />
-      <button className="opacity-60 hover:opacity-100" onClick={() => saveIts(u)} title="Save ITS"><Check size={12} /></button>
-      <button className="opacity-40 hover:opacity-100" onClick={() => setEditingItsId(null)} title="Cancel"><X size={12} /></button>
+        placeholder="ITS id" className="sf-inline font-mono w-32 min-w-0" />
+      <button className="sf-icon-btn opacity-60 hover:opacity-100" onClick={() => saveIts(u)} title="Save ITS"><Check size={12} /></button>
+      <button className="sf-icon-btn opacity-60 hover:opacity-100" onClick={() => setEditingItsId(null)} title="Cancel"><X size={12} /></button>
     </div>
   ) : (
     <button onClick={() => startEditIts(u)} className="mt-1 inline-flex items-center gap-1 text-[10px] opacity-60 hover:opacity-100"
@@ -4098,8 +4101,8 @@ function AdminUsers({ users, teams, saveUsers, back, notify }) {
   // side effects). A dialog is reliable everywhere the inline dropdown wasn't.
   const renderRole = (u) => (
     <span className="inline-flex items-center gap-1">
-      <span className="pill pill-pending">{u.role}</span>
-      <button className="opacity-40 hover:opacity-100 shrink-0" onClick={() => setRoleTarget(u)} title="Change role"><Pencil size={10} /></button>
+      <span className="pill pill-pending">{u.role.replace(/_/g, " ")}</span>
+      <button className="sf-icon-btn opacity-50 hover:opacity-100" onClick={() => setRoleTarget(u)} title="Change role"><Pencil size={10} /></button>
     </span>
   );
 
@@ -4107,14 +4110,14 @@ function AdminUsers({ users, teams, saveUsers, back, notify }) {
     <div className="flex items-center gap-1">
       <input autoFocus type="email" value={emailDraft} onChange={e => setEmailDraft(e.target.value)}
         onKeyDown={e => { if (e.key === "Enter") saveEmail(u); else if (e.key === "Escape") setEditingEmailId(null); }}
-        className="text-xs font-mono px-1.5 py-0.5 rounded border w-full min-w-0" style={{ borderColor: "var(--c-ink-10)", background: "var(--c-cream)" }} />
-      <button className="opacity-60 hover:opacity-100 shrink-0" onClick={() => saveEmail(u)} title="Save email"><Check size={12} /></button>
-      <button className="opacity-40 hover:opacity-100 shrink-0" onClick={() => setEditingEmailId(null)} title="Cancel"><X size={12} /></button>
+        className="sf-inline font-mono w-full min-w-0" />
+      <button className="sf-icon-btn opacity-60 hover:opacity-100" onClick={() => saveEmail(u)} title="Save email"><Check size={12} /></button>
+      <button className="sf-icon-btn opacity-60 hover:opacity-100" onClick={() => setEditingEmailId(null)} title="Cancel"><X size={12} /></button>
     </div>
   ) : (
-    <div className="flex items-center gap-1.5 min-w-0">
-      <span className="font-mono text-xs opacity-70 truncate">{u.email}</span>
-      <button className="opacity-40 hover:opacity-100 shrink-0" onClick={() => { setEditingEmailId(u.id); setEmailDraft(u.email); }} title="Edit email"><Pencil size={10} /></button>
+    <div className="flex items-center gap-0.5 min-w-0">
+      <span className="font-mono text-xs opacity-70 min-w-0" style={{ overflowWrap: "anywhere" }}>{u.email}</span>
+      <button className="sf-icon-btn opacity-50 hover:opacity-100" onClick={() => { setEditingEmailId(u.id); setEmailDraft(u.email); }} title="Edit email"><Pencil size={10} /></button>
     </div>
   );
 
@@ -4132,59 +4135,59 @@ function AdminUsers({ users, teams, saveUsers, back, notify }) {
       </div>
 
       {/* Desktop table */}
-      <div className="card overflow-hidden hidden md:block">
-        <div className="grid grid-cols-12 text-[10px] tracking-wider uppercase opacity-50 px-5 py-3 border-b" style={{ borderColor: "var(--c-ink-08)" }}>
-          <div className="col-span-3">Name</div>
-          <div className="col-span-3">Email</div>
-          <div className="col-span-1">Role</div>
-          <div className="col-span-2">Team / Authority</div>
-          <div className="col-span-2">Password</div>
-          <div className="col-span-1"></div>
+      <div className="card overflow-hidden hidden xl:block">
+        <div className="grid gap-x-4 text-[10px] tracking-wider uppercase opacity-50 px-5 py-3 border-b" style={{ borderColor: "var(--c-ink-08)", gridTemplateColumns: USER_COLUMNS }}>
+          <div>Name</div>
+          <div>Email</div>
+          <div>Role</div>
+          <div>Team / Authority</div>
+          <div>Password</div>
+          <div></div>
         </div>
         {users.map(u => {
           const revealed = revealedIds.has(u.id);
           return (
-          <div key={u.id} className="grid grid-cols-12 items-center px-5 py-3 border-b text-sm" style={{ borderColor: "rgba(15,26,46,.06)", opacity: u.active === false ? 0.55 : 1 }}>
-            <div className="col-span-3 font-medium flex items-center gap-2">
-              {u.hasSignature && <PenTool size={11} style={{ color: "var(--c-gold)" }} />}
-              <span className="truncate">{u.name}</span>
+          <div key={u.id} className="grid gap-x-4 items-center px-5 py-2.5 border-b text-sm" style={{ borderColor: "rgba(15,26,46,.06)", opacity: u.active === false ? 0.55 : 1, gridTemplateColumns: USER_COLUMNS }}>
+            <div className="font-medium flex items-center gap-2 min-w-0">
+              {u.hasSignature && <PenTool size={11} className="shrink-0" style={{ color: "var(--c-gold)" }} />}
+              <span className="min-w-0" style={{ overflowWrap: "anywhere" }}>{u.name}</span>
               {u.active === false && <span className="pill text-[9px]" style={{ backgroundColor: "rgba(15,26,46,.08)" }}>merged</span>}
             </div>
-            <div className="col-span-3 min-w-0">
+            <div className="min-w-0">
               {renderEmail(u)}
               {renderIts(u)}
             </div>
-            <div className="col-span-1">{renderRole(u)}</div>
-            <div className="col-span-2 text-xs opacity-70 truncate">
+            <div className="min-w-0">{renderRole(u)}</div>
+            <div className="text-xs opacity-70 min-w-0">
               {(u.role === "approver" || u.role === "executive") && ((u.signingAuthorityTeams || []).map(id => teams.find(t => t.id === id)?.name).filter(Boolean).join(", ") || "—")}
               {u.role === "requestor" && (teams.find(t => t.id === u.team)?.name || "—")}
               {u.role === "admin" && "—"}
             </div>
-            <div className="col-span-2 flex items-center gap-2">
+            <div className="flex items-center gap-0.5 min-w-0">
               {u.lastTempPassword ? (
                 <>
-                  <span className="font-mono text-xs px-2 py-1 rounded" style={{ backgroundColor: "rgba(15,26,46,.06)", letterSpacing: revealed ? 0 : ".15em" }}>
+                  <span className="font-mono text-xs px-2 py-1 rounded min-w-0" style={{ overflowWrap: "anywhere", backgroundColor: "rgba(15,26,46,.06)", letterSpacing: revealed ? 0 : ".15em" }}>
                     {revealed ? u.lastTempPassword : "•".repeat(Math.min(u.lastTempPassword.length, 10))}
                   </span>
-                  <button className="opacity-50 hover:opacity-100" onClick={() => toggleReveal(u.id)}
+                  <button className="sf-icon-btn opacity-50 hover:opacity-100" onClick={() => toggleReveal(u.id)}
                     title={revealed ? "Hide" : "Reveal"}>
                     {revealed ? <EyeOff size={12} /> : <EyeIcon size={12} />}
                   </button>
-                  <button className="opacity-50 hover:opacity-100" onClick={() => copyPwd(u.lastTempPassword, u.name)}
+                  <button className="sf-icon-btn opacity-50 hover:opacity-100" onClick={() => copyPwd(u.lastTempPassword, u.name)}
                     title="Copy password">
                     <Check size={12} />
                   </button>
                 </>
               ) : <span className="text-xs opacity-40 italic">— not set —</span>}
             </div>
-            <div className="col-span-1 text-right flex items-center justify-end gap-2">
+            <div className="flex items-center justify-end">
               {u.active === false ? (
-                <button className="opacity-60 hover:opacity-100" onClick={() => reactivate(u)}
+                <button className="sf-icon-btn opacity-60 hover:opacity-100" onClick={() => reactivate(u)}
                   title="Reactivate — restore sign-in (migrated documents stay on the keeper)"><RotateCcw size={13} /></button>
               ) : (
                 <>
                   {u.role !== "admin" && (
-                    <button className="opacity-50 hover:opacity-100"
+                    <button className="sf-icon-btn opacity-50 hover:opacity-100"
                       onClick={() => sendInvite(u.id, u.name, u.email)}
                       disabled={invitingId === u.id}
                       title="Send / resend invite — generates a fresh password and emails it">
@@ -4193,12 +4196,12 @@ function AdminUsers({ users, teams, saveUsers, back, notify }) {
                         : <Mail size={13} />}
                     </button>
                   )}
-                  <button className="opacity-50 hover:opacity-100"
+                  <button className="sf-icon-btn opacity-50 hover:opacity-100"
                     onClick={() => setResetTarget(u)}
                     title="Reset password — choose a new password or auto-generate">
                     <KeyRound size={13} />
                   </button>
-                  <button className={u.darkModeAllowed ? "opacity-100" : "opacity-40 hover:opacity-100"}
+                  <button className={"sf-icon-btn " + (u.darkModeAllowed ? "opacity-100" : "opacity-50 hover:opacity-100")}
                     onClick={() => toggleDarkAccess(u)}
                     title={u.darkModeAllowed
                       ? "High-contrast display: ALLOWED — click to revoke"
@@ -4207,14 +4210,14 @@ function AdminUsers({ users, teams, saveUsers, back, notify }) {
                   </button>
                 </>
               )}
-              <button className="opacity-40 hover:opacity-100" onClick={() => remove(u.id, u.name)} title="Remove"><Trash2 size={13} /></button>
+              <button className="sf-icon-btn opacity-50 hover:opacity-100" onClick={() => remove(u.id, u.name)} title="Remove"><Trash2 size={13} /></button>
             </div>
           </div>
         );})}
       </div>
 
-      {/* Mobile stacked cards */}
-      <div className="card overflow-hidden md:hidden">
+      {/* Phones and tablets: a card each, two to a row where there is room */}
+      <div className="card overflow-hidden xl:hidden grid sm:grid-cols-2">
         {users.map(u => {
           const revealed = revealedIds.has(u.id);
           return (
@@ -4239,45 +4242,45 @@ function AdminUsers({ users, teams, saveUsers, back, notify }) {
               </span>
             </div>
             {u.lastTempPassword && (
-              <div className="flex items-center gap-2 text-xs">
-                <span className="opacity-50 uppercase tracking-wider text-[10px]">Pwd:</span>
+              <div className="flex items-center gap-1 text-xs">
+                <span className="opacity-50 uppercase tracking-wider text-[10px] mr-1">Pwd:</span>
                 <span className="font-mono px-2 py-1 rounded" style={{ backgroundColor: "rgba(15,26,46,.06)", letterSpacing: revealed ? 0 : ".15em" }}>
                   {revealed ? u.lastTempPassword : "•".repeat(Math.min(u.lastTempPassword.length, 10))}
                 </span>
-                <button className="opacity-50" onClick={() => toggleReveal(u.id)} title={revealed ? "Hide" : "Reveal"}>
+                <button className="sf-icon-btn opacity-50" onClick={() => toggleReveal(u.id)} title={revealed ? "Hide" : "Reveal"}>
                   {revealed ? <EyeOff size={12} /> : <EyeIcon size={12} />}
                 </button>
-                <button className="opacity-50" onClick={() => copyPwd(u.lastTempPassword, u.name)} title="Copy">
+                <button className="sf-icon-btn opacity-50" onClick={() => copyPwd(u.lastTempPassword, u.name)} title="Copy">
                   <Check size={12} />
                 </button>
               </div>
             )}
-              <div className="flex items-center justify-end gap-2 mt-1">
+              <div className="flex items-center justify-end mt-1">
                 {u.active === false ? (
-                  <button className="opacity-60 hover:opacity-100" onClick={() => reactivate(u)} title="Reactivate account"><RotateCcw size={13} /></button>
+                  <button className="sf-icon-btn opacity-60 hover:opacity-100" onClick={() => reactivate(u)} title="Reactivate account"><RotateCcw size={13} /></button>
                 ) : (
                   <>
                     {u.role !== "admin" && (
-                      <button className="opacity-50 hover:opacity-100"
+                      <button className="sf-icon-btn opacity-50 hover:opacity-100"
                         onClick={() => sendInvite(u.id, u.name, u.email)}
                         disabled={invitingId === u.id}
                         title="Send / resend invite">
                         {invitingId === u.id ? <span className="text-xs">…</span> : <Mail size={13} />}
                       </button>
                     )}
-                    <button className="opacity-50 hover:opacity-100"
+                    <button className="sf-icon-btn opacity-50 hover:opacity-100"
                       onClick={() => setResetTarget(u)}
                       title="Reset password">
                       <KeyRound size={13} />
                     </button>
-                    <button className={u.darkModeAllowed ? "opacity-100" : "opacity-40 hover:opacity-100"}
+                    <button className={"sf-icon-btn " + (u.darkModeAllowed ? "opacity-100" : "opacity-50 hover:opacity-100")}
                       onClick={() => toggleDarkAccess(u)}
                       title={u.darkModeAllowed ? "High-contrast display: ALLOWED — tap to revoke" : "Allow high-contrast display"}>
                       <Moon size={13} style={u.darkModeAllowed ? { color: "var(--c-gold)" } : undefined} />
                     </button>
                   </>
                 )}
-                <button className="opacity-40 hover:opacity-100" onClick={() => remove(u.id, u.name)} title="Remove"><Trash2 size={13} /></button>
+                <button className="sf-icon-btn opacity-50 hover:opacity-100" onClick={() => remove(u.id, u.name)} title="Remove"><Trash2 size={13} /></button>
               </div>
           </div>
         );})}
@@ -4510,31 +4513,31 @@ function TeamCard({ team, teams, users, onRemove, onChanged, onViewDocuments, no
   return (
     <div className="card p-5">
       {/* Header */}
-      <div className="flex max-sm:flex-wrap justify-between items-start gap-2">
-        <div className="flex items-center gap-3 min-w-0 flex-1 max-sm:basis-full">
+      <div className="flex flex-wrap justify-between items-start gap-2">
+        <div className="flex items-center gap-3 min-w-0" style={{ flex: "1 1 15rem" }}>
           <Building2 size={18} className="shrink-0" />
           {renaming ? (
             <input autoFocus value={draftName} disabled={savingName} maxLength={191}
               onChange={e => setDraftName(e.target.value)}
               onKeyDown={e => { if (e.key === "Enter") commitRename(); if (e.key === "Escape") cancelRename(); }}
               onBlur={commitRename}
-              className="font-display text-lg sm:text-xl flex-1 min-w-0"
+              className="font-display flex-1 min-w-0" style={{ fontSize: 18, padding: "6px 10px" }}
               aria-label="Team name" />
           ) : (
             <>
-              <div className="font-display text-lg sm:text-xl min-w-0 sm:truncate leading-snug">{team.name}</div>
-              <button onClick={startRename} className="opacity-40 hover:opacity-100 shrink-0"
+              <div className="font-display text-lg sm:text-xl min-w-0 leading-snug">{team.name}</div>
+              <button onClick={startRename} className="sf-icon-btn opacity-50 hover:opacity-100"
                 title="Rename this team"><Pencil size={13} /></button>
             </>
           )}
         </div>
-        <div className="flex items-center gap-1 shrink-0 max-sm:ml-auto">
+        <div className="flex items-center gap-1 shrink-0 ml-auto">
           {onViewDocuments && (
             <button onClick={onViewDocuments} className="btn-ghost text-xs" title="View this team's documents">
               <FileText size={12} /> Documents
             </button>
           )}
-          <button onClick={onRemove} className="opacity-40 hover:opacity-100" title="Delete team"><Trash2 size={13} /></button>
+          <button onClick={onRemove} className="sf-icon-btn opacity-50 hover:opacity-100" title="Delete team"><Trash2 size={13} /></button>
         </div>
       </div>
 
@@ -4564,7 +4567,7 @@ function TeamCard({ team, teams, users, onRemove, onChanged, onViewDocuments, no
                 )}
                 {!a.hasSignature && <span className="pill pill-rejected text-[10px] shrink-0">no sig</span>}
                 <button onClick={() => revoke(a.id, a.name)} disabled={busy === a.id}
-                  className="opacity-40 hover:opacity-100 text-xs" title="Revoke authority">
+                  className="sf-icon-btn opacity-40 hover:opacity-100 text-xs" title="Revoke authority">
                   {busy === a.id ? "…" : <X size={12} />}
                 </button>
               </div>
@@ -4613,7 +4616,7 @@ function TeamCard({ team, teams, users, onRemove, onChanged, onViewDocuments, no
                 <UserPlus size={11} className="opacity-50 shrink-0" />
                 <span className="flex-1 min-w-0" style={{ overflowWrap: "anywhere" }}>{m.name}</span>
                 <button onClick={() => removeMember(m.id, m.name)} disabled={busy === m.id}
-                  className="opacity-40 hover:opacity-100 text-xs" title="Remove from department">
+                  className="sf-icon-btn opacity-40 hover:opacity-100 text-xs" title="Remove from department">
                   {busy === m.id ? "…" : <X size={12} />}
                 </button>
               </div>
@@ -4781,7 +4784,7 @@ function AdminDocuments({ requests, users, teams, user, back, defaultTeamId }) {
       <div className="card p-4 mt-6 flex flex-wrap items-center gap-3">
         <Building2 size={14} className="opacity-50" />
         <label className="text-xs tracking-wider uppercase opacity-60">Team</label>
-        <select value={teamId} onChange={e => setTeamId(e.target.value)} className="text-sm max-sm:w-full min-w-0">
+        <select value={teamId} onChange={e => setTeamId(e.target.value)} className="max-sm:w-full sm:w-80 min-w-0">
           <option value="all">All teams</option>
           {teams.map(t => <option key={t.id} value={t.id}>{t.name}</option>)}
         </select>
@@ -4983,7 +4986,7 @@ function AdminReports({ requests, users, teams, back }) {
           {reportType === "approver" && (
             <div className="max-sm:w-full">
               <label className="block text-[10px] tracking-wider uppercase opacity-50 mb-1">Approver</label>
-              <select value={approverId} onChange={e => setApproverId(e.target.value)} className="text-sm max-sm:w-full" style={{ minWidth: 200 }}>
+              <select value={approverId} onChange={e => setApproverId(e.target.value)} className="max-sm:w-full sm:w-80">
                 <option value="">Select approver…</option>
                 {approverOptions.map(a => <option key={a.id} value={a.id}>{a.name}</option>)}
               </select>
@@ -4992,7 +4995,7 @@ function AdminReports({ requests, users, teams, back }) {
           {reportType === "department" && (
             <div className="max-sm:w-full">
               <label className="block text-[10px] tracking-wider uppercase opacity-50 mb-1">Department (approving team)</label>
-              <select value={deptTeamId} onChange={e => setDeptTeamId(e.target.value)} className="text-sm max-sm:w-full" style={{ minWidth: 200 }}>
+              <select value={deptTeamId} onChange={e => setDeptTeamId(e.target.value)} className="max-sm:w-full sm:w-80">
                 <option value="">Select department…</option>
                 {teams.map(t => <option key={t.id} value={t.id}>{t.name}</option>)}
               </select>
@@ -5359,9 +5362,9 @@ function AdminPasswordResets({ notify, back }) {
         ) : items.length === 0 ? (
           <div className="p-10 text-center opacity-50 text-sm">No password-reset requests.</div>
         ) : items.map((r, i) => (
-          <div key={r.id} className={`px-5 py-4 flex items-start gap-4 ${i > 0 ? "border-t" : ""}`} style={{ borderColor: "rgba(15,26,46,.06)" }}>
-            <div className="flex-1 min-w-0">
-              <div className="flex items-center gap-2">
+          <div key={r.id} className={`px-5 py-4 flex flex-wrap items-start gap-x-4 gap-y-3 ${i > 0 ? "border-t" : ""}`} style={{ borderColor: "rgba(15,26,46,.06)" }}>
+            <div className="min-w-0" style={{ flex: "1 1 18rem", overflowWrap: "anywhere" }}>
+              <div className="flex flex-wrap items-center gap-2">
                 <span className="font-medium text-sm">{r.userName || "(unknown user)"}</span>
                 <span className={`pill ${pillFor(r.status)}`}>{r.status}</span>
               </div>
@@ -5424,9 +5427,9 @@ function AdminRegistrations({ notify, back }) {
         ) : items.length === 0 ? (
           <div className="p-10 text-center opacity-50 text-sm">No registration requests yet.</div>
         ) : items.map((r, i) => (
-          <div key={r.id} className={`px-5 py-4 flex items-start gap-4 ${i > 0 ? "border-t" : ""}`} style={{ borderColor: "rgba(15,26,46,.06)" }}>
-            <div className="flex-1 min-w-0">
-              <div className="flex items-center gap-2">
+          <div key={r.id} className={`px-5 py-4 flex flex-wrap items-start gap-x-4 gap-y-3 ${i > 0 ? "border-t" : ""}`} style={{ borderColor: "rgba(15,26,46,.06)" }}>
+            <div className="min-w-0" style={{ flex: "1 1 18rem", overflowWrap: "anywhere" }}>
+              <div className="flex flex-wrap items-center gap-2">
                 <span className="font-medium text-sm">{r.name}</span>
                 <span className={`pill ${pillFor(r.status)}`}>{r.status}</span>
               </div>

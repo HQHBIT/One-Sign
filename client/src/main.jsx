@@ -3,6 +3,14 @@ import { createRoot } from "react-dom/client";
 import App from "./App.jsx";
 import "./index.css";
 
+// Escape with a select's list open closes the list, not the dialog behind it. A
+// list the page draws (StyleTag) lets the key through; the browser's own did not.
+if (window.CSS?.supports?.("selector(:open)")) {
+  document.addEventListener("keydown", (e) => {
+    if (e.key === "Escape" && e.target.closest?.("select")?.matches(":open")) e.stopPropagation();
+  }, true);
+}
+
 createRoot(document.getElementById("root")).render(
   <StrictMode>
     <App />

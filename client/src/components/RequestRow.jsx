@@ -25,7 +25,7 @@ export function RequestRow({ r, teams, users, i, actions, subtitle, footer, drag
     if (step) {
       const next = nextPendingSigner(r);
       const stepTeam = teams.find(t => t.id === step.teamId);
-      workflowLine = `Step ${step.order}/${r.workflow.length} · ${stepTeam?.name || ""}${next ? ` · awaiting ${next.userName}` : ""}`;
+      workflowLine = `Step ${step.order}/${r.workflow.length}${stepTeam ? ` · ${stepTeam.name}` : ""}${next ? ` · awaiting ${next.userName}` : ""}`;
     } else if (r.status === "approved" || r.status === "approved_pending") {
       const totalSigners = r.workflow.reduce((n, s) => n + s.signers.length, 0);
       workflowLine = `${totalSigners} signature${totalSigners === 1 ? "" : "s"} collected across ${r.workflow.length} step${r.workflow.length === 1 ? "" : "s"}`;
@@ -51,9 +51,13 @@ export function RequestRow({ r, teams, users, i, actions, subtitle, footer, drag
       <div className="w-9 h-9 rounded-md flex items-center justify-center shrink-0" style={{ backgroundColor: "rgba(15,26,46,.06)" }}>
         {r.fileType === "pdf" ? <FileText size={15} /> : <FileSpreadsheet size={15} />}
       </div>
-      <div className="flex-1 min-w-0">
+      {/* The details ask for 24rem; the buttons sit beside them where both fit and
+          drop underneath where they do not, at any width and with any number of
+          buttons. */}
+      <div className="flex-1 min-w-0 flex flex-wrap items-center gap-x-4 gap-y-2">
+      <div className="min-w-0" style={{ flex: "1 1 24rem" }}>
         <div className="flex items-center gap-2 min-w-0">
-          <span className="font-medium text-sm sm:text-base truncate">{r.fileName}</span>
+          <span className="font-medium text-sm sm:text-base truncate" title={r.fileName}>{r.fileName}</span>
           {r.instantApproval && <span title="Instant approval" className="shrink-0" style={{ color: "var(--c-gold)" }}><Zap size={11} /></span>}
           {r.workflow?.length > 0 && <span title="Multi-step workflow" className="opacity-60 shrink-0"><GitBranch size={11} /></span>}
           {r.confidential && <ConfidentialBadge />}
@@ -62,7 +66,7 @@ export function RequestRow({ r, teams, users, i, actions, subtitle, footer, drag
           <span style={{ display: "inline-flex", alignItems: "center", gap: 4, padding: "1px 7px", borderRadius: 4, backgroundColor: `${typeColor}1A`, color: typeColor, fontWeight: 500 }}>
             {typeLabel}
           </span>
-          <span className="truncate">{team?.name} · {fmtShort(r.createdAt)}</span>
+          <span className="truncate">{team ? `${team.name} · ` : ""}{fmtShort(r.createdAt)}</span>
           <span className="hidden sm:inline">· from {requestorName}</span>
           {approverName && !workflowLine && <span className="hidden md:inline">· {r.status === "rejected" ? "rejected" : "approved"} by {approverName}</span>}
           {r.status === "approved" && r.finalizedAt && (
@@ -79,18 +83,11 @@ export function RequestRow({ r, teams, users, i, actions, subtitle, footer, drag
         {/* A follow-up line under the details (e.g. WAQF Shz Saab / Manzuri), so
             extra controls never crowd the row's own buttons. */}
         {footer && <div className="mt-2 flex flex-wrap items-center gap-2">{footer}</div>}
-        {/* On mobile, actions move below content. On desktop they're inline.
-            flex-wrap so the status pill + action buttons wrap onto a new line
-            instead of being clipped off the right edge. (The action groups are
-            themselves flex-wrap so individual buttons wrap too.) */}
-        <div className="flex sm:hidden flex-wrap items-center gap-2 mt-2">
-          <StatusPill status={r.status} />
-          {actions}
-        </div>
       </div>
-      <div className="hidden sm:flex items-center gap-3 shrink-0">
+      <div className="flex flex-wrap items-center gap-2 sm:gap-3 max-w-full">
         <StatusPill status={r.status} />
         {actions}
+      </div>
       </div>
     </div>
   );

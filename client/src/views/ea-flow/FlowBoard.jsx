@@ -3,6 +3,7 @@ import { Plus, Eye, Download, Send, PenLine, Waypoints, Ellipsis, Stamp, Trash2,
 import { api } from "../../api.js";
 import { useConfirmation } from "../../lib/useConfirm.jsx";
 import { ModalShell } from "../../components/ModalShell.jsx";
+import { Popover } from "../../components/Popover.jsx";
 import { StageEditor } from "./StageEditor.jsx";
 import { SendForReview } from "./SendForReview.jsx";
 import { PathCard } from "./FlowPath.jsx";
@@ -303,12 +304,6 @@ function FlowGuide({ docs, stepRow, total, onShow, onAll, onAdd }) {
 function PaperGuide({ doc, stages, busy, moving, onRun, onOpen, onDownload, onEdit, onReview, onApprove, onUnapprove, onRemove, onMoving, onMove, onRemind, onBack }) {
   const [menu, setMenu] = useState(false);
   const ref = useRef(null);
-  useEffect(() => {
-    if (!menu) return undefined;
-    const close = (e) => { if (ref.current && !ref.current.contains(e.target)) setMenu(false); };
-    document.addEventListener("mousedown", close);
-    return () => document.removeEventListener("mousedown", close);
-  }, [menu]);
   const s = paperStatus(doc);
   const tone = TONE[s.tone];
   const approvals = doc.approvals || [];
@@ -367,15 +362,15 @@ function PaperGuide({ doc, stages, busy, moving, onRun, onOpen, onDownload, onEd
         )}
       </div>
 
-      <div className="flex flex-wrap items-center gap-1.5 mt-3 pt-3 relative" style={{ borderTop: "1px solid var(--c-ink-08)" }} ref={ref}>
+      <div className="flex flex-wrap items-center gap-1.5 mt-3 pt-3" style={{ borderTop: "1px solid var(--c-ink-08)" }}>
         <button className="btn-ghost text-xs" onClick={onOpen}><Eye size={13} /> Open</button>
         <button className="btn-ghost text-xs" onClick={onDownload}><Download size={13} /> Download</button>
         {s.tone !== "done" && <button className="btn-ghost text-xs" onClick={() => onEdit("path")} title="What the steps still ahead do, for this paper only"><Waypoints size={13} /> Change its path</button>}
         {canPlace && <button className="btn-ghost text-xs" onClick={() => onEdit("boxes")} title="Where each person signs"><PenLine size={13} /> Signature boxes</button>}
-        <button className="btn-ghost text-xs" aria-expanded={menu} onClick={() => setMenu((m) => !m)}><Ellipsis size={13} /> More</button>
+        <button ref={ref} className="btn-ghost text-xs" aria-haspopup="true" aria-expanded={menu} onClick={() => setMenu((m) => !m)}><Ellipsis size={13} /> More</button>
         <button className="btn-ghost text-xs ml-auto" onClick={onBack}>Back to all papers</button>
         {menu && (
-          <div className="absolute left-0 top-full mt-1 z-20 rounded-lg overflow-hidden" style={{ backgroundColor: "var(--c-paper)", border: "1px solid var(--c-ink-10)", boxShadow: "0 8px 24px rgba(15,26,46,.16)", minWidth: 250 }}>
+          <Popover anchor={ref} minWidth={260} onClose={() => setMenu(false)}>
             <button className={item} onClick={() => { setMenu(false); onReview(); }}><Eye size={13} className="opacity-70" /> Send to someone else to read</button>
             {doc.approvedHere
               ? <button className={item} onClick={() => { setMenu(false); onUnapprove(); }}><Stamp size={13} className="opacity-70" /> Undo "approved" at this step</button>
@@ -385,7 +380,7 @@ function PaperGuide({ doc, stages, busy, moving, onRun, onOpen, onDownload, onEd
               <FolderInput size={13} className="opacity-70" /> Move it to another step…
             </button>
             <button className={`${item} border-t`} style={{ borderColor: "var(--c-ink-10)", color: "var(--c-rust-deep)" }} onClick={() => { setMenu(false); onRemove(); }}><Trash2 size={13} /> Remove from this flow</button>
-          </div>
+          </Popover>
         )}
       </div>
 
@@ -435,7 +430,7 @@ function PaperList({ docs, stepRow, selId, onPick, onAll }) {
       {docs.length > 6 && (
         <label className="flex items-center gap-2 mt-2 rounded-lg px-2.5" style={{ border: "1px solid var(--c-ink-18)", backgroundColor: "#fff" }}>
           <Search size={13} className="opacity-50 shrink-0" />
-          <input value={q} placeholder="Find a paper by name" aria-label="Find a paper by name" className="flex-1 text-sm py-1.5 bg-transparent outline-none" style={{ border: 0 }} onChange={(e) => setQ(e.target.value)} />
+          <input value={q} placeholder="Find a paper by name" aria-label="Find a paper by name" className="flex-1 min-w-0" style={{ border: 0, background: "transparent", boxShadow: "none", padding: "8px 0" }} onChange={(e) => setQ(e.target.value)} />
           {q && <button className="opacity-60" aria-label="Clear" onClick={() => setQ("")}><X size={13} /></button>}
         </label>
       )}

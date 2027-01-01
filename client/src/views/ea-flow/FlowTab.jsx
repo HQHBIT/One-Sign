@@ -2,6 +2,7 @@ import { useEffect, useRef, useState } from "react";
 import { Plus, Ellipsis, Pencil, Trash2, KanbanSquare, BarChart3, Check, X, Waypoints } from "lucide-react";
 import { api } from "../../api.js";
 import { useConfirmation } from "../../lib/useConfirm.jsx";
+import { MenuButton } from "../../components/Popover.jsx";
 import { FlowBoard } from "./FlowBoard.jsx";
 import { Dashboard } from "./Dashboard.jsx";
 
@@ -20,8 +21,6 @@ export function FlowTab({ notify }) {
   const [view, setView] = useState("board");
   const [naming, setNaming] = useState(false);       // creating a board
   const [renaming, setRenaming] = useState(false);
-  const [menu, setMenu] = useState(false);
-  const menuRef = useRef(null);
 
   const load = async () => {
     try {
@@ -32,12 +31,6 @@ export function FlowTab({ notify }) {
     } catch (e) { notify(e.message || "Could not load your boards", "error"); setBoards([]); return []; }
   };
   useEffect(() => { load(); }, []);
-  useEffect(() => {
-    if (!menu) return;
-    const close = (e) => { if (menuRef.current && !menuRef.current.contains(e.target)) setMenu(false); };
-    document.addEventListener("mousedown", close);
-    return () => document.removeEventListener("mousedown", close);
-  }, [menu]);
 
   const create = async (name) => {
     try { const b = await api.eaCreateBoard(name); setNaming(false); await load(); setCurrent(b.id); setView("board"); }
@@ -48,7 +41,6 @@ export function FlowTab({ notify }) {
     catch (e) { notify(e.message || "Could not rename the board", "error"); }
   };
   const remove = async () => {
-    setMenu(false);
     const b = boards.find((x) => x.id === current);
     if (b.documentCount > 0) return notify("Remove or finish its documents first", "error");
     if (!(await confirm({ title: `Delete "${b.name}"?`, message: "The board and its stages are deleted. It holds no documents.", confirmLabel: "Delete board", destructive: true }))) return;
@@ -87,18 +79,19 @@ export function FlowTab({ notify }) {
       ) : (
         <>
           <div className="flex items-center justify-between gap-3 flex-wrap">
-            <div className="flex items-center gap-2 min-w-0 relative" ref={menuRef}>
+            <div className="flex items-center gap-2 min-w-0">
               {renaming
                 ? <NameBox initial={board.name} placeholder="Board name" onSave={rename} onCancel={() => setRenaming(false)} />
                 : <div className="font-display text-2xl truncate">{board.name}</div>}
               {!renaming && (
-                <button className="btn-ghost px-1.5 py-1 text-xs" aria-label={`Options for ${board.name}`} onClick={() => setMenu((m) => !m)}><Ellipsis size={14} /></button>
-              )}
-              {menu && (
-                <div className="absolute left-0 top-full mt-1 z-20 rounded-lg overflow-hidden text-sm" style={{ backgroundColor: "var(--c-paper)", border: "1px solid var(--c-ink-10)", boxShadow: "0 8px 24px rgba(15,26,46,.16)", minWidth: 160 }}>
-                  <button className="w-full text-left px-3 py-2 flex items-center gap-2 hover:bg-black/5" onClick={() => { setMenu(false); setRenaming(true); }}><Pencil size={13} className="opacity-70" /> Rename</button>
-                  <button className="w-full text-left px-3 py-2 flex items-center gap-2 hover:bg-black/5" style={{ color: "var(--c-rust-deep)" }} onClick={remove}><Trash2 size={13} className="opacity-80" /> Delete board</button>
-                </div>
+                <MenuButton className="btn-ghost px-1.5 py-1 text-xs" aria-label={`Options for ${board.name}`} minWidth={170} button={<Ellipsis size={14} />}>
+                  {(close) => (
+                    <>
+                      <button className="w-full text-left px-3 py-2 flex items-center gap-2 hover:bg-black/5" onClick={() => { close(); setRenaming(true); }}><Pencil size={13} className="opacity-70" /> Rename</button>
+                      <button className="w-full text-left px-3 py-2 flex items-center gap-2 hover:bg-black/5" style={{ color: "var(--c-rust-deep)" }} onClick={() => { close(); remove(); }}><Trash2 size={13} className="opacity-80" /> Delete board</button>
+                    </>
+                  )}
+                </MenuButton>
               )}
             </div>
             <div className="inline-flex rounded-lg p-0.5" style={{ backgroundColor: "rgba(15,26,46,.06)" }}>
@@ -126,7 +119,7 @@ function NameBox({ initial = "", placeholder, onSave, onCancel }) {
   const save = () => { const v = value.replace(/\s+/g, " ").trim(); if (v) onSave(v); else onCancel(); };
   return (
     <div className="inline-flex items-center gap-1">
-      <input ref={ref} value={value} maxLength={60} placeholder={placeholder} className="text-sm px-2 py-1 rounded" style={{ minWidth: 160 }}
+      <input ref={ref} value={value} maxLength={60} placeholder={placeholder} className="sf-inline" style={{ minWidth: 160 }}
         onChange={(e) => setValue(e.target.value)} onKeyDown={(e) => { if (e.key === "Enter") save(); if (e.key === "Escape") onCancel(); }} />
       <button className="btn-ghost text-xs px-1.5" title="Save" onMouseDown={(e) => e.preventDefault()} onClick={save}><Check size={12} /></button>
       <button className="btn-ghost text-xs px-1.5" title="Cancel" onMouseDown={(e) => e.preventDefault()} onClick={onCancel}><X size={12} /></button>

@@ -53,11 +53,11 @@ export function Dashboard({ board, notify }) {
       {/* per-stage summary */}
       <div className="card p-4">
         <div className="text-[10px] tracking-widest uppercase opacity-50 mb-3">By stage</div>
-        <div className="grid gap-2" style={{ gridTemplateColumns: `repeat(${Math.min(stages.length, 6)}, minmax(0, 1fr))` }}>
+        <div className="grid gap-2" style={{ gridTemplateColumns: `repeat(auto-fit, minmax(min(100%, max(8.5rem, ${Math.floor(100 / Math.min(stages.length || 1, 6)) - 2}%)), 1fr))` }}>
           {stages.map((s, i) => (
             <div key={s.id} className="rounded-lg p-3" style={{ backgroundColor: "rgba(15,26,46,.035)", borderTop: `3px solid ${stageColour(i)}` }}>
-              <div className="text-sm font-medium truncate flex items-center gap-1">
-                {s.name}
+              <div className="text-sm font-medium flex items-start gap-1 [&>svg]:mt-1 [&>svg]:shrink-0">
+                <span className="min-w-0" style={{ overflowWrap: "anywhere" }}>{s.name}</span>
                 {(s.kind === "signature" || (!s.kind && s.requiresSignature)) && <PenLine size={11} className="opacity-50" />}
                 {s.kind === "cc" && <Eye size={11} className="opacity-50" />}
                 {s.kind === "approval" && <Stamp size={11} className="opacity-50" />}
@@ -89,11 +89,11 @@ export function Dashboard({ board, notify }) {
       {/* filters + table */}
       <div className="card overflow-hidden">
         <div className="px-4 py-3 flex items-center gap-2 flex-wrap border-b" style={{ borderColor: "var(--c-ink-08)" }}>
-          <select value={status} onChange={(e) => setStatus(e.target.value)} className="text-xs">
+          <select value={status} onChange={(e) => setStatus(e.target.value)} className="sm:w-44">
             <option value="all">All documents</option><option value="open">On the board</option><option value="done">Completed</option>
           </select>
           {signers.length > 0 && (
-            <select value={signer} onChange={(e) => setSigner(e.target.value)} className="text-xs">
+            <select value={signer} onChange={(e) => setSigner(e.target.value)} className="sm:w-56">
               <option value="all">Any executive</option>{signers.map((s) => <option key={s} value={s}>{s}</option>)}
             </select>
           )}

@@ -1,6 +1,7 @@
-import { useState, useRef, useEffect } from "react";
+import { useState, useRef } from "react";
 import { PenTool, LogOut, KeyRound, HelpCircle, Home, ChevronDown, Download, ScanFace, UserCog, Bell, CalendarDays, Mail, CheckCircle, XCircle, Clock, FileText, Moon, Flag, Sparkles, Undo2 } from "lucide-react";
 import { ReportIssueButton, ReportIssueDialog } from "./ReportIssue.jsx";
+import { Popover } from "./Popover.jsx";
 
 // Relative "2h ago"-style stamp for the notification list.
 function ago(ts) {
@@ -28,29 +29,11 @@ export function TopBar({ user, logout, notifs, onOpenNotification, onMarkAllNoti
   // the menu so it survives the menu closing underneath it.
   const [reportOpen, setReportOpen] = useState(false);
 
-  // Profile dropdown: open state + click-outside / Escape to close.
+  // Profile menu and notification bell (Popover closes them).
   const [menuOpen, setMenuOpen] = useState(false);
   const menuRef = useRef(null);
-  useEffect(() => {
-    if (!menuOpen) return;
-    const onDocClick = e => { if (menuRef.current && !menuRef.current.contains(e.target)) setMenuOpen(false); };
-    const onKey = e => { if (e.key === "Escape") setMenuOpen(false); };
-    document.addEventListener("mousedown", onDocClick);
-    document.addEventListener("keydown", onKey);
-    return () => { document.removeEventListener("mousedown", onDocClick); document.removeEventListener("keydown", onKey); };
-  }, [menuOpen]);
-
-  // Notification bell: same open/close behaviour as the profile menu.
   const [bellOpen, setBellOpen] = useState(false);
   const bellRef = useRef(null);
-  useEffect(() => {
-    if (!bellOpen) return;
-    const onDocClick = e => { if (bellRef.current && !bellRef.current.contains(e.target)) setBellOpen(false); };
-    const onKey = e => { if (e.key === "Escape") setBellOpen(false); };
-    document.addEventListener("mousedown", onDocClick);
-    document.addEventListener("keydown", onKey);
-    return () => { document.removeEventListener("mousedown", onDocClick); document.removeEventListener("keydown", onKey); };
-  }, [bellOpen]);
   const unread = notifs?.unread || 0;
   const items = notifs?.notifications || [];
 
@@ -95,7 +78,7 @@ export function TopBar({ user, logout, notifs, onOpenNotification, onMarkAllNoti
           {/* Notification bell */}
           {notifs && (
             <div className="relative" ref={bellRef}>
-              <button onClick={() => setBellOpen(o => !o)} className="btn-ghost text-sm px-2 relative"
+              <button onClick={() => setBellOpen(o => !o)} className="btn-ghost text-sm px-2 relative" aria-haspopup="true" aria-expanded={bellOpen}
                 title="Notifications" aria-label={`Notifications${unread ? ` (${unread} unread)` : ""}`}>
                 <Bell size={17} />
                 {unread > 0 && (
@@ -104,8 +87,7 @@ export function TopBar({ user, logout, notifs, onOpenNotification, onMarkAllNoti
                 )}
               </button>
               {bellOpen && (
-                <div className="absolute right-0 mt-2 w-80 max-w-[92vw] rounded-xl overflow-hidden z-40"
-                  style={{ backgroundColor: "var(--c-paper)", border: "1px solid var(--c-ink-10)", boxShadow: "0 10px 30px rgba(15,26,46,.18)" }}>
+                <Popover anchor={bellRef} align="right" width={320} onClose={() => setBellOpen(false)}>
                   <div className="px-4 py-3 border-b flex items-center justify-between" style={{ borderColor: "var(--c-ink-10)" }}>
                     <div className="text-sm font-medium">Notifications</div>
                     {unread > 0 && (
@@ -136,7 +118,7 @@ export function TopBar({ user, logout, notifs, onOpenNotification, onMarkAllNoti
                       );
                     })}
                   </div>
-                </div>
+                </Popover>
               )}
             </div>
           )}
@@ -154,9 +136,7 @@ export function TopBar({ user, logout, notifs, onOpenNotification, onMarkAllNoti
             </button>
 
             {menuOpen && (
-              <div role="menu"
-                className="absolute right-0 mt-2 w-60 rounded-xl overflow-hidden z-40"
-                style={{ backgroundColor: "var(--c-paper)", border: "1px solid var(--c-ink-10)", boxShadow: "0 10px 30px rgba(15,26,46,.18)" }}>
+              <Popover role="menu" anchor={menuRef} align="right" width={256} onClose={() => setMenuOpen(false)}>
                 <div className="px-4 py-3 border-b" style={{ borderColor: "var(--c-ink-10)" }}>
                   <div className="text-sm font-medium truncate">{user.name}</div>
                   <div className="text-xs opacity-60 font-mono truncate">{user.email}</div>
@@ -271,7 +251,7 @@ export function TopBar({ user, logout, notifs, onOpenNotification, onMarkAllNoti
                   onClick={() => { setMenuOpen(false); logout(); }}>
                   <LogOut size={15} className="opacity-80 shrink-0" /> Sign out
                 </button>
-              </div>
+              </Popover>
             )}
           </div>
 
