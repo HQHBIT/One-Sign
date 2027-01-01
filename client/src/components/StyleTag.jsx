@@ -130,6 +130,9 @@ export function StyleTag() {
       .divider-rule { height: 1px; background: linear-gradient(to right, transparent, var(--c-ink-18), transparent); }
       @keyframes slideIn { from { transform: translateY(10px); opacity: 0; } to { transform: translateY(0); opacity: 1; } }
       .anim-in { animation: slideIn .3s ease; }
+      /* The header logo. Sized here because the img rule above outranks utilities. */
+      .sf-logo { height: 40px; width: auto; max-width: none; }
+      @media (min-width: 640px) { .sf-logo { height: 48px; } }
       @keyframes logoGlow {
         0%, 100% { filter: drop-shadow(0 0 20px rgba(184,137,74,.2)); }
         50% { filter: drop-shadow(0 0 40px var(--c-gold-35)); }

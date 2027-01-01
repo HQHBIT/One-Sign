@@ -380,7 +380,7 @@ export function MyYearStory({ data, user, next, onNext, onClose }) {
       <SignatureBackdrop ink={0.24} />
       <header className="relative border-b shrink-0" style={{ borderColor: "var(--c-ink-10)", backgroundColor: "var(--c-paper)", paddingTop: "env(safe-area-inset-top, 0px)" }}>
         <div className="max-w-6xl mx-auto px-4 sm:px-6 py-3 flex items-center gap-3">
-          <img src="/icons/icon-192.v2.png" alt="" className="w-8 h-8 rounded-md shrink-0" />
+          <img src="/signflow-logo-dark.png" alt="" width="298" height="275" className="sf-logo shrink-0" />
           <div className="font-display text-base sm:text-lg leading-tight min-w-0 flex-1 truncate">My {story.year}</div>
           <button className="btn-primary text-sm" onClick={onClose}>{ended ? <><X size={15} /> Close</> : <><SkipForward size={15} /> Skip</>}</button>
         </div>
