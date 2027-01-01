@@ -18,6 +18,8 @@
 //   is then exact and there is nothing to drag.
 // ============================================================
 
+import { isHqhbBox } from "./deployment.js";
+
 const MM_PER_INCH = 25.4;
 const PT_PER_INCH = 72;
 
@@ -37,6 +39,23 @@ export const DEFAULT_PRESET = "standard";
 // Used when the signer has no signature on file yet, so there is no real aspect
 // to follow. Close to the average of a scanned handwritten signature.
 export const DEFAULT_SIGNATURE_ASPECT = 3.2;
+
+// HQHB prints a "Digitally verified" button under each signature, INSIDE the
+// box (server/src/verifiedTag.js). A signer's box is this much taller to hold
+// both, so the signature itself stays close to the size that was asked for.
+export const VERIFIED_ROOM = 1.4;
+
+/**
+ * What a signature box should be. `signer`: a box somebody will SIGN, which gets
+ * the button; the requestor's own pasted signature does not.
+ */
+export function signatureSpec({ heightMm, aspect, signer = true }) {
+  const room = signer && isHqhbBox() ? VERIFIED_ROOM : 1;
+  return { heightMm: heightMm * room, aspect: (aspect > 0 ? aspect : DEFAULT_SIGNATURE_ASPECT) / room, signatureMm: heightMm };
+}
+
+/** The height a box ALREADY on the page should take when the size is changed. */
+export const resizedMm = (spec, ownMark) => spec.signatureMm * (!ownMark && isHqhbBox() ? VERIFIED_ROOM : 1);
 
 // A date box holds "17/08/26" — short, wide, and much shorter than a signature.
 export const DATE_HEIGHT_MM = 6;

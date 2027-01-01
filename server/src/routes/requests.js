@@ -8,7 +8,7 @@ import { authRequired, requireRole, isSigner, SIGNER_ROLES, signActionToken } fr
 import { sendEmail } from "../email.js";
 import { notifyUser } from "../notify.js";
 import { notifyRouteOfCompletion } from "../workflowComplete.js";
-import { assignSignNo, releaseSignNo, signNumbersFor, recordDocHash, signNumbersOn, recordOriginalHash } from "../signRegister.js";
+import { assignSignNo, releaseSignNo, signNumbersFor, recordDocHash, signNumbersOn, recordOriginalHash, verifyUrlBase } from "../signRegister.js";
 import { stampPdfMultiBytes, bakeOrientation, bakeUniformRotation, applySelfMarks } from "../pdf.js";
 import { signXlsxBuffer } from "../xlsx-sign.js";
 import {
@@ -241,15 +241,17 @@ export async function requireUnlocked(req, row) {
 // — so a readable copy never exists on disk. Every signing path goes through
 // here, so none of them can forget.
 // Nothing is added to the document but the signatures, their dates and the
-// small Sign Number tag. The fully signed PDF used to gain an audit page; it
+// "Digitally verified" button. The fully signed PDF used to gain an audit page; it
 // was removed (owner, 2026-11-02) and the trace lives in the register, so the
 // original's fingerprint is written there instead of printed.
 async function stampAndStore({ row, stamps }) {
   const srcBytes = await readStored("documents", row.file_path);
   const isPdf = row.file_type === "pdf";
+  const base = stamps.some(s => s.signNo) ? await verifyUrlBase() : null;
+  const verifyUrl = base ? (no) => base + encodeURIComponent(no) : null;
   await recordOriginalHash(row.id, srcBytes);
   const outBytes = isPdf
-    ? Buffer.from(await stampPdfMultiBytes({ srcBytes, stamps }))
+    ? Buffer.from(await stampPdfMultiBytes({ srcBytes, stamps, verifyUrl }))
     // Excel embeds signature images only — date fields are PDF-only.
     : await signXlsxBuffer({ buffer: srcBytes, stamps: stamps.filter(s => s.type !== "date" && s.signaturePath) });
   const outName = storedNameFor(`${row.id}.signed.${isPdf ? "pdf" : "xlsx"}`, row.confidential);
@@ -1224,7 +1226,9 @@ export async function approveRequestHandler(req, res, next) {
 
     let signedPath = null;
     // HQHB: this signature's Sign Number (null elsewhere).
-    const signNo = await assignSignNo({ requestId: row.id, signerRef: "single", signerId: req.user.id, signerName: req.user.name, signedAt, req });
+    await assignSignNo({ requestId: row.id, signerRef: "single", signerId: req.user.id, signerName: req.user.name, signedAt, req });
+    // Printed with its check code, as a workflow's are.
+    const signNo = (await signNumbersFor(row.id)).get("single") || null;
     try {
       const sig = await signatureSource(req.userRow.signature_path);
       // every signature box + any date fields the requestor placed for the
@@ -1455,7 +1459,8 @@ router.post("/batch-approve", authRequired, requireRole(...SIGNER_ROLES), async 
           const markerList = Array.isArray(parsedMarker) ? parsedMarker : [parsedMarker];
           const signedAt = Date.now();
           let signedPath;
-          const signNo = await assignSignNo({ requestId: row.id, signerRef: "single", signerId: req.user.id, signerName: req.user.name, signedAt, req });
+          await assignSignNo({ requestId: row.id, signerRef: "single", signerId: req.user.id, signerName: req.user.name, signedAt, req });
+          const signNo = (await signNumbersFor(row.id)).get("single") || null;
           try {
             const sig = await signatureSource(req.userRow.signature_path);
             signedPath = await stampAndStore({

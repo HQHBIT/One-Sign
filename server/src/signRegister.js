@@ -6,7 +6,7 @@
 //   tracing stored in the Admin panel."
 //
 //   - Every signature gets its own number, SF-<year>-<six digits>, running per
-//     calendar year (IST). It is printed under the signature (pdf.js) and listed
+//     calendar year (IST). It is printed under the signature (verifiedTag.js) and listed
 //     on the audit page added when the document is fully signed.
 //   - One row per (request, signer): a workflow rebuilds its signed PDF from the
 //     original on every signature, and each rebuild reuses the numbers already
@@ -57,6 +57,16 @@ export async function checkCodeFor(signNo) {
 
 /** The number as it is printed and quoted: SF-2026-000123-A7F3. */
 export const fullSignNo = (signNo, checkCode) => (checkCode ? String(signNo) + "-" + checkCode : String(signNo));
+
+/**
+ * The page that checks a signature, for the button printed under it. The
+ * address is this organisation's own (organisations.app_url), never the request's
+ * Host header, which a caller could choose — it goes into a signed document.
+ */
+export async function verifyUrlBase() {
+  const org = await queryOne("SELECT app_url FROM organisations WHERE id = ?", [deploymentOrg()]).catch(() => null);
+  return String(org?.app_url || process.env.APP_PUBLIC_URL || "https://signflow.umooriqtesadiyah.org").replace(/\/+$/, "") + "/verify/";
+}
 
 /** Split what someone typed back into its parts; the code is optional. */
 export function parseSignNo(input) {

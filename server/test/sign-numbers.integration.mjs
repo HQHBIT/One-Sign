@@ -11,7 +11,7 @@ import { spawn } from "node:child_process";
 import { fileURLToPath } from "node:url";
 import { config } from "dotenv";
 import bcrypt from "bcryptjs";
-import { PDFDocument } from "pdf-lib";
+import { PDFDocument, PDFName } from "pdf-lib";
 
 const HERE = path.dirname(fileURLToPath(import.meta.url));
 const SERVER = path.join(HERE, "..");
@@ -53,6 +53,11 @@ function pdfText(bytes) {
     re.lastIndex = end + "endstream".length;
   }
   return out.toUpperCase();
+}
+// Where the buttons on page 1 lead.
+async function linksOf(bytes) {
+  const a = (await PDFDocument.load(bytes)).getPage(0).node.Annots();
+  return a ? a.asArray().map((_, i) => a.lookup(i).lookup(PDFName.of("A")).lookup(PDFName.of("URI")).decodeText()) : [];
 }
 const hasText = (bytes, text) => pdfText(bytes).includes(Buffer.from(text, "latin1").toString("hex").toUpperCase());
 
@@ -107,7 +112,12 @@ try {
     `the signature gets a Sign Number in the register (${noA})`);
   ck(reg[0]?.user_agent === "sign-numbers-test" && !!reg[0]?.ip && reg[0]?.source === "live", "…with the browser, the address and 'recorded live'");
   let bytes = await signedBytes(id);
-  ck(hasText(bytes, noA), "the number is printed on the signed PDF");
+  ck(hasText(bytes, noA + "-" + reg[0].check_code), "the number is printed on the signed PDF, with its check code");
+  ck(hasText(bytes, "Digitally verified"), "…inside a Digitally verified button");
+  let links = await linksOf(bytes);
+  ck(links.length === 1 && links[0] === `https://signflow.umooriqtesadiyah.org/verify/${noA}-${reg[0].check_code}`, `…which opens this site's check page (${links})`);
+  const chk = await j(await fetch(`${BASE}/api/verify/${links[0].split("/").pop()}`));
+  ck(chk.valid && chk.assurance === "number-and-code" && chk.signedBy === "SN First Executive" && chk.document === "Board resolution.pdf", "…and that page answers with the signer and the document, signed out");
   ck((await PDFDocument.load(bytes)).getPageCount() === 1, "the signed file is still the one page that went in");
 
   r = await approve(B, id);
@@ -118,6 +128,8 @@ try {
     `the second signature gets the next number, and the first keeps its own (${noA}, ${noB})`);
   bytes = await signedBytes(id);
   ck(hasText(bytes, noA) && hasText(bytes, noB), "both numbers are on the final PDF — the rebuild reprinted the first");
+  links = await linksOf(bytes);
+  ck(links.length === 2 && links[0].includes(noA) && links[1].includes(noB), "each signature has its own button, the first still opening its own number");
   // Nothing is appended, ever (owner, 2026-11-02). A fully signed document is
   // the document that was sent, with the signatures and their tags on it; the
   // trace that used to be printed on an added page lives in the register.

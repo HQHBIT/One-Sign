@@ -8,7 +8,8 @@ import {
 } from "lucide-react";
 import { STEP_COLORS, fileTooLarge, UPLOAD_LIMIT_TEXT } from "../lib/constants.js";
 import { isCoarse } from "../lib/touch.js";
-import { SIGNATURE_HEIGHTS_MM, SIGNATURE_PRESETS, DATE_HEIGHT_MM, DATE_ASPECT, DEFAULT_SIGNATURE_ASPECT, getPreset, setPreset } from "../lib/boxSize.js";
+import { isHqhbBox } from "../lib/deployment.js";
+import { signatureSpec, SIGNATURE_HEIGHTS_MM, SIGNATURE_PRESETS, DATE_HEIGHT_MM, DATE_ASPECT, DEFAULT_SIGNATURE_ASPECT, getPreset, setPreset } from "../lib/boxSize.js";
 import { BackHeader } from "../components/BackHeader.jsx";
 import { Section } from "../components/Section.jsx";
 import { api } from "../api.js";
@@ -241,8 +242,8 @@ export function NewRequest({ user, teams, users, addRequest, notify, onDone, def
   const placingDates = selfPlacing === "date" || signerDatePlacing || placingSlot?.kind === "date";
   const boxSpec = useMemo(() => placingDates
     ? { heightMm: DATE_HEIGHT_MM, aspect: DATE_ASPECT }
-    : { heightMm: SIGNATURE_HEIGHTS_MM[preset], aspect: activeAspect },
-    [placingDates, preset, activeAspect]);
+    : signatureSpec({ heightMm: SIGNATURE_HEIGHTS_MM[preset], aspect: activeAspect, signer: selfPlacing !== "signature" }),
+    [placingDates, preset, activeAspect, selfPlacing]);
 
   // ---------- markers shown on the doc ----------
   // The signer box(es) for the approver(s) AND the requestor's own self-signature /
@@ -448,6 +449,7 @@ export function NewRequest({ user, teams, users, addRequest, notify, onDone, def
       <span className="opacity-50">
         {SIGNATURE_HEIGHTS_MM[preset]} mm tall — the width follows each signer&apos;s own signature,
         so it never stretches and never leaves a gap. Drag a corner to fine-tune.
+        {isHqhbBox() && " The box also holds the “Digitally verified” button."}
       </span>
     </div>
   ) : null;
@@ -1395,7 +1397,7 @@ function MultiDocFlow({ docs, setDocs, typeSection, addRequest, notify, onDone, 
             )}
             <Suspense fallback={<ViewerFallback />}>
               <DocPreview key={active + "-" + doc.name} file={doc} markers={markers} editable
-                boxSpec={{ heightMm: SIGNATURE_HEIGHTS_MM.standard, aspect: DEFAULT_SIGNATURE_ASPECT }}
+                boxSpec={signatureSpec({ heightMm: SIGNATURE_HEIGHTS_MM.standard })}
                 onAddMarker={onAddMarker} onUpdateMarker={onUpdateMarker} onDeleteMarker={onDeleteMarker} />
             </Suspense>
             </>

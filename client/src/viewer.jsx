@@ -11,7 +11,10 @@ import { useState, useEffect, useRef, useMemo } from "react";
 import * as pdfjsLib from "pdfjs-dist/build/pdf.mjs";
 import * as XLSX from "xlsx";
 
-import { boxPercentFor, boxMillimetres, snapBox } from "./lib/boxSize.js";
+import { boxPercentFor, boxMillimetres, snapBox, resizedMm, VERIFIED_ROOM } from "./lib/boxSize.js";
+import { isHqhbBox } from "./lib/deployment.js";
+import { VerifiedPreview, VerifyLinks } from "./components/VerifiedTag.jsx";
+import { verifyLinksOf } from "./lib/verifyLinks.js";
 import { isCoarse } from "./lib/touch.js";
 
 pdfjsLib.GlobalWorkerOptions.workerSrc = "/pdf.worker.min.js";
@@ -353,6 +356,7 @@ function PdfPage({ pdf, pageNum, markers, editable, onAddMarker, onUpdateMarker,
   // The `rotation` prop is ADDED on top so an approver viewing an already-rotated
   // file sees it upright, and markers (stored in the un-rotated frame) still align.
   const [nativeRot, setNativeRot] = useState(0);
+  const [links, setLinks] = useState([]);
   const effRot = (((nativeRot + rotation) % 360) + 360) % 360;
   const [placedNote, setPlacedNote] = usePlacedNote();
 
@@ -383,9 +387,11 @@ function PdfPage({ pdf, pageNum, markers, editable, onAddMarker, onUpdateMarker,
       if (m.kind === "date") continue;
       const v = mediaboxToViewport(effRot, m.x, m.y, m.w, m.h);
       if (!(v.h > 0)) continue;
-      const k = effBox.h / v.h;
+      const nh = boxSpec?.signatureMm && ptSize
+        ? boxPercentFor({ heightMm: resizedMm(boxSpec, String(m.id).startsWith("self-")), aspect: 1, pagePt: ptSize }).h
+        : effBox.h;
+      const k = nh / v.h;
       if (!isFinite(k) || Math.abs(k - 1) < 0.005) continue;
-      const nh = effBox.h;
       const nw = v.w * k;
       const nx = clamp(v.x + (v.w - nw) / 2, 0, Math.max(0, 100 - nw));
       const ny = clamp(v.y + (v.h - nh) / 2, 0, Math.max(0, 100 - nh));
@@ -451,6 +457,9 @@ function PdfPage({ pdf, pageNum, markers, editable, onAddMarker, onUpdateMarker,
       canvas.style.width = `${cssW}px`;
       canvas.style.height = `${cssH}px`;
       setSize({ w: cssW, h: cssH });
+      // The page is drawn as a picture, so its "Digitally verified" buttons need
+      // something over them to click.
+      page.getAnnotations().then((all) => { if (!cancelled) setLinks(verifyLinksOf(all, baseViewport)); }).catch(() => {});
       try {
         await page.render({ canvasContext: ctx, viewport }).promise;
         if (!cancelled) onRendered?.();
@@ -483,7 +492,8 @@ function PdfPage({ pdf, pageNum, markers, editable, onAddMarker, onUpdateMarker,
       vx = midX - vw / 2;
       vy = midY - vh / 2;
     } else if (dragW < 4 && dragH < 2) {
-      vw = 15; vh = 5;
+      // Taller where the box also holds the "Digitally verified" button.
+      vw = 15; vh = isHqhbBox() ? 5 * VERIFIED_ROOM : 5;
       vx = sx - vw / 2;
       vy = sy - vh / 2;
     } else {
@@ -553,6 +563,7 @@ function PdfPage({ pdf, pageNum, markers, editable, onAddMarker, onUpdateMarker,
            onContextMenu={editable && isCoarse() ? (e) => e.preventDefault() : undefined}
            onPointerDown={onDown} onPointerMove={onMove} onPointerUp={onUp} onPointerLeave={onCancel} onPointerCancel={onCancel}>
         <canvas ref={canvasRef} style={{ display: "block", cursor: editable ? "crosshair" : "default" }} />
+        {!editable && <VerifyLinks links={links} />}
         {markers.map((m, i) => {
           // Convert MediaBox coords (storage) → viewport coords for display at current rotation
           const v = mediaboxToViewport(effRot, m.x, m.y, m.w, m.h);
@@ -714,7 +725,9 @@ function MarkerOverlay({ m, editable, onUpdate, onDelete, aspect = null, pagePt 
       boxShadow: highlight ? "0 0 0 2px rgba(184,137,74,.35)" : "none"
     }}
       onPointerDown={interactive ? (e) => startDrag(e, "move") : undefined}>
-      {isSigned ? (
+      {isSigned && m.verified && canvasPx?.h ? (
+        <VerifiedPreview src={m.signedDataUrl} scale={pagePt?.h ? canvasPx.h / pagePt.h : 1} h={(m.h / 100) * (pagePt?.h || canvasPx.h)} w={(m.w / 100) * (pagePt?.w || canvasPx.w)} />
+      ) : isSigned ? (
         <img src={m.signedDataUrl} alt="signature" style={{ width: "100%", height: "100%", objectFit: "contain", pointerEvents: "none" }} />
       ) : (
         // Clipped cleanly when the name is longer than the standard box —
