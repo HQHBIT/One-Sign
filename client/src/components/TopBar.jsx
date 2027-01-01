@@ -70,15 +70,10 @@ export function TopBar({ user, logout, notifs, onOpenNotification, onMarkAllNoti
       }}>
       <div className="max-w-7xl mx-auto px-4 sm:px-6 md:px-10 py-3 sm:py-4 flex items-center justify-between gap-3">
         <div className="flex items-center gap-2 sm:gap-3 min-w-0">
-          <div className="w-8 h-8 flex items-center justify-center shrink-0">
-            <svg width="34" height="34" viewBox="0 0 48 48" xmlns="http://www.w3.org/2000/svg">
-              <path d="M13 6 H29 L36 13 V37 Q36 42 31 42 H13 Q8 42 8 37 V11 Q8 6 13 6 Z" fill="#ffffff" stroke="#12233F" strokeWidth="2.4" strokeLinejoin="round"/>
-              <path d="M29 6 V11 Q29 13 31 13 H36" fill="none" stroke="#12233F" strokeWidth="2" strokeLinejoin="round"/>
-              <path d="M13 30.5 C 13 24.5, 19.5 21.5, 20.5 25.5 C 21.3 28.7, 17 30, 17 26.8 C 17 22.8, 23 20.5, 30 18" fill="none" stroke="#12274B" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round"/>
-              <path d="M16 30.5 C 22 28.3, 27.5 27.3, 32 27" fill="none" stroke="#E8792E" strokeWidth="2.3" strokeLinecap="round"/>
-            </svg>
-          </div>
-          <div className="min-w-0">
+          {/* The sign-in page's logo, in navy for the light bar. It carries the
+              name, so phones and tablets show it alone: the title ran under the buttons. */}
+          <img src="/signflow-logo-dark.png" alt="SignFlow" width="298" height="275" className="sf-logo shrink-0" />
+          <div className="min-w-0 hidden lg:block">
             <div className="font-display text-base sm:text-lg leading-tight truncate">HQHB · SignFlow</div>
             <div className="text-[9px] sm:text-[10px] tracking-widest uppercase opacity-50">{roleLabel} console</div>
           </div>
