@@ -1,0 +1,5 @@
+<!-- The SignFlow logo for a browser tab: same frame and signature, heavier lines, without the word, which cannot be read at 16px. -->
+<svg width="48" height="48" viewBox="0 0 48 48" xmlns="http://www.w3.org/2000/svg">
+  <rect width="48" height="48" rx="11" fill="#0F1A2E"/>
+  <g transform="translate(7.3 7.9) scale(.112)" fill="none" stroke="#F5F1E8" stroke-linecap="round" stroke-linejoin="round"><path d="M8 280V48Q8 8 48 8H226L290 68V280" stroke-width="24"/><path d="M226 10V68H286" stroke-width="15" stroke-linejoin="miter"/><g transform="translate(0 18) scale(.98)"><path d="M44 182C74 146 104 112 130 102C141 98 141 108 136 118C130 131 133 139 136 142M96 162C124 160 146 130 178 109" stroke-width="18"/><path d="M136 139C142 150 152 151 166 148C196 141 226 129 258 133" stroke="#E8792E" stroke-width="20"/></g></g>
+</svg>
